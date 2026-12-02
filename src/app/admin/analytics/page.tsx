@@ -17,16 +17,19 @@ interface AnalyticsData {
 export default function AnalyticsPage() {
   const router = useRouter();
   const [data, setData] = useState<AnalyticsData | null>(null);
+  const [windowDays, setWindowDays] = useState<"7" | "30" | "90" | "all">("30");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
   useEffect(() => {
-    fetch("/api/admin/analytics")
+    setLoading(true);
+    fetch(`/api/admin/analytics?days=${windowDays}`)
       .then((r) => r.json())
       .then((d) => {
         if (d.error) {
           setError(d.error);
         } else {
+          setError("");
           setData(d);
         }
         setLoading(false);
@@ -35,7 +38,7 @@ export default function AnalyticsPage() {
         setError("Failed to load analytics");
         setLoading(false);
       });
-  }, []);
+  }, [windowDays]);
 
   if (loading) {
     return (
@@ -76,16 +79,43 @@ export default function AnalyticsPage() {
 
   return (
     <div className="container-max py-8 sm:py-12">
-      <div className="mb-6 flex items-center gap-3">
-        <Link href="/admin" className="rounded-lg p-2 hover:bg-latte/10 transition-colors">
-          <ArrowLeft className="h-5 w-5 text-mocha" />
-        </Link>
-        <div>
-          <h1 className="font-heading text-2xl sm:text-3xl font-bold text-espresso flex items-center gap-2">
-            <BarChart3 className="h-6 w-6 text-forest" />
-            Analytics
-          </h1>
-          <p className="text-sm text-mocha">Last 30 days performance</p>
+      <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-3">
+          <Link href="/admin" className="rounded-lg p-2 hover:bg-latte/10 transition-colors">
+            <ArrowLeft className="h-5 w-5 text-mocha" />
+          </Link>
+          <div>
+            <h1 className="font-heading text-2xl sm:text-3xl font-bold text-espresso flex items-center gap-2">
+              <BarChart3 className="h-6 w-6 text-forest" />
+              Analytics
+            </h1>
+            <p className="text-sm text-mocha">
+              {windowDays === "all" ? "All-time performance" : `Last ${windowDays} days performance`}
+            </p>
+          </div>
+        </div>
+        <div className="flex items-center gap-1 rounded-lg border border-latte/30 bg-card p-1">
+          {(
+            [
+              { key: "7", label: "7D" },
+              { key: "30", label: "30D" },
+              { key: "90", label: "90D" },
+              { key: "all", label: "All" },
+            ] as const
+          ).map((opt) => (
+            <button
+              key={opt.key}
+              type="button"
+              onClick={() => setWindowDays(opt.key)}
+              className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
+                windowDays === opt.key
+                  ? "bg-forest text-white"
+                  : "text-mocha hover:text-espresso"
+              }`}
+            >
+              {opt.label}
+            </button>
+          ))}
         </div>
       </div>
 

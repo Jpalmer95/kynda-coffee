@@ -66,6 +66,7 @@ ordering.
 | 8 | 2026-11-06 | Standing Operating Rules encoded in `src/lib/kaizen/engine.ts`: (1) unfinished opening checklist never blocks serving guests; (2) equipment issues auto-route to `equipment_tickets` + Team Leadership/Chat, never `waste_entries`; (3) waste log is strictly food, drink, and inventory items. |
 | 9 | 2026-11-06 | Public Customer MCP (`/api/mcp`) + Scoped Vendor Intake (`/api/vendor/intake`) run strictly BYOC with rate-limiting and zero internal PII/margin exposure. |
 | 10 | 2026-11-06 | Non-technical onboarding via Module 0 (`KYNDA_CO_PILOT_QUICKSTART_MODULE`) prepended to `/training` + hands-free Web Speech voice brief & dictation in `/staff/copilot`. |
+| 11 | 2026-12-02 | Multi-Vendor Customizable Dropship + 3D Fab Engine (`src/lib/dropship/`): canonical `PrintSurfaceSpec` bounding boxes + 300-DPI composite PNG export + live POS cost/shipping verification (`POST /api/dropship/quote`) with HMAC quote tokens & zero-loss margin floors; Design Studio stays owner-only private at `/admin/designs/studio` until polished for launch. |
 
 ---
 
@@ -341,6 +342,17 @@ in the DB and the owner can pull signed docs.
       captures `delivery_eta`, `invoice_price_update`, `event_proposal`, and
       `stock_alert` into `vendor_intakes`.
 - [x] Advertised `/api/mcp` and `/api/vendor/intake` in `/.well-known/agent.json`.
+
+## Phase 15 — Next-Gen Platform Hardening & Multi-Vendor 2D/3D Custom Studio (2026-12-02)
+
+- [x] Fixed critical production bugs: removed customer dead-end `/studio` link on homepage, restored `<QuickViewModal />` on `/shop/merch`, switched `RootLayout` to dynamic `resolveCafeOrderingEnabled()`, redirected legacy mock `/dashboard` to `/admin/command-center`, added `/admin/designs/studio` to `OWNER_ONLY_ADMIN`, aligned `STORE_CONFIG.loyalty_points_per_dollar` (`1`), wired `/api/checkout` to `store_settings` (shipping + sales tax + free-shipping promos).
+- [x] Closed remaining `ADMIN-ISSUE-LOG.md` gaps: selectable 7d/30d/90d/All scoping in `/admin/analytics`, accurate per-status filter badge counts in `/admin/marketing/social`, persistent DB-backed `/admin/qr-tables` (`/api/admin/qr-tables`), and Phase 9.2 per-item shift checklist timestamps (`completed_item_ts`).
+- [x] Overhauled `/admin/layout.tsx` into 6 collapsible sections surfacing all 13 previously hidden admin pages + replaced the 40-item mobile bar overflow with a 5-tab bar + slide-over drawer.
+- [x] Built provider-agnostic dropship & 3D engine (`src/lib/dropship/`): `PrintfulAdapter` (live `/orders/estimate-costs` + `/shipping/rates` + real `files` submission), `PrintifyAdapter`, `GelatoAdapter`, `Slant3DAdapter`, `CraftCloudAdapter`, and `InHouseFabAdapter` ($0 local pickup).
+- [x] Solved cross-vendor bounding boxes via canonical `PrintSurfaceSpec`, real-time DPI/bounds preflight (`validateDesignPreflight`), cross-blank sticker remapping (`remapLayersToSurface`), and exact-spec composite PNG export (`/api/designs/upload-printfile`).
+- [x] Built live POS quote validator (`POST /api/dropship/quote`, HMAC-signed quote tokens) and fixed `/api/merch-checkout` + `/api/webhooks/stripe` (canonical `orders` columns + real printfile dispatch post-payment).
+- [x] Upgraded private owner-only `/admin/designs/studio` with AI (`fal-ai/birefnet`) + instant local Magic Eraser background removal, die-cut sticker outlines, multi-surface (front/back) layer stacks, interactive 3D object customizer (`Studio3DPreview`), community/seasonal inspiration, and live profit-lock inspector.
+- [x] Migration `059_nextgen_platform_and_dropship.sql` + 7 new unit tests (`src/lib/dropship/dropship.test.ts`).
 
 ## Future Roadmap (do NOT execute)
 

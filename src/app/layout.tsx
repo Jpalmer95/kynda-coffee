@@ -14,7 +14,7 @@ import { OfflineBanner } from "@/components/ui/OfflineBanner";
 import { SWUpdater } from "@/components/ui/SWUpdater";
 import { ThemeProvider } from "@/lib/theme/context";
 import { PostHogProvider } from "@/lib/posthog/PostHogProvider";
-import { CAFE_ORDERING_ENABLED } from "@/lib/ordering/availability";
+import { resolveCafeOrderingEnabled } from "@/lib/ordering/availability";
 // TODO: Re-enable Sentry once client config import path is fixed for SSR
 // import "@/sentry.client.config";
 
@@ -89,6 +89,7 @@ export const viewport: Viewport = {
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
+  const cafeOrderingEnabled = resolveCafeOrderingEnabled();
   return (
     <html lang="en" className={`${heading.variable} ${body.variable}`} suppressHydrationWarning>
       <head>
@@ -174,7 +175,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             </main>
             <Footer />
             <BottomNav />
-            <CartDrawer cafeOrderingEnabled={CAFE_ORDERING_ENABLED} />
+            <CartDrawer cafeOrderingEnabled={cafeOrderingEnabled} />
             <FloatingCheckout />
             <BackToTop />
             <InstallPrompt />

@@ -28,6 +28,7 @@ interface Completion {
   id: string;
   checklist_type: string;
   completed_items: number[];
+  completed_item_ts?: Record<string, string>;
   completed_at: string;
   notes: string | null;
   member_name: string;
@@ -262,10 +263,21 @@ export default function AdminChecklistsPage() {
                               <div className="space-y-1">
                                 {(c.checklist_items ?? []).map((item, i) => {
                                   const done = c.completed_items?.includes(i);
+                                  const checkedAt = c.completed_item_ts?.[String(i)];
                                   return (
-                                    <div key={i} className="flex items-center gap-2 text-xs">
-                                      {done ? <CheckCircle2 className="h-3.5 w-3.5 text-forest shrink-0" /> : <Circle className="h-3.5 w-3.5 text-mocha/40 shrink-0" />}
-                                      <span className={done ? "text-mocha line-through" : "text-espresso"}>{item.text}</span>
+                                    <div key={i} className="flex items-center justify-between gap-2 text-xs">
+                                      <div className="flex items-center gap-2">
+                                        {done ? <CheckCircle2 className="h-3.5 w-3.5 text-forest shrink-0" /> : <Circle className="h-3.5 w-3.5 text-mocha/40 shrink-0" />}
+                                        <span className={done ? "text-mocha line-through" : "text-espresso"}>{item.text}</span>
+                                      </div>
+                                      {done && checkedAt && (
+                                        <span className="text-[11px] text-forest/80 tabular-nums shrink-0">
+                                          {new Date(checkedAt).toLocaleTimeString("en-US", {
+                                            hour: "numeric",
+                                            minute: "2-digit",
+                                          })}
+                                        </span>
+                                      )}
                                     </div>
                                   );
                                 })}

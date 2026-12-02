@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { Sparkles } from "lucide-react";
 import { ProductCard } from "@/components/shop/ProductCard";
+import { QuickViewModal } from "@/components/shop/QuickViewModal";
 import { useProducts } from "@/hooks/useProducts";
 import type { Product } from "@/types";
 
@@ -76,6 +77,11 @@ export default function MerchPage() {
           )}
         </div>
       </section>
+
+      <QuickViewModal
+        product={quickViewProduct}
+        onClose={() => setQuickViewProduct(null)}
+      />
     </div>
   );
 }

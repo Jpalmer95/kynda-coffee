@@ -58,6 +58,7 @@ export default function MarketingSocialPage() {
   const [platforms, setPlatforms] = useState<PlatformInfo[]>([]);
   const [posts, setPosts] = useState<SocialPost[]>([]);
   const [total, setTotal] = useState(0);
+  const [statusCounts, setStatusCounts] = useState<Record<string, number>>({});
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState<PostStatus | "all">("all");
   const [showForm, setShowForm] = useState(false);
@@ -82,6 +83,7 @@ export default function MarketingSocialPage() {
         setPlatforms(data.platforms || []);
         setPosts(data.posts || []);
         setTotal(data.total || 0);
+        if (data.status_counts) setStatusCounts(data.status_counts);
         if (data.degraded) {
           // Soft-degraded (e.g. table missing) — don't show an error toast,
           // just let the UI render empty state silently.
@@ -452,7 +454,11 @@ export default function MarketingSocialPage() {
                 )}
               >
                 {s === "all" ? "All" : s.charAt(0).toUpperCase() + s.slice(1)}
-                {s !== "all" && ` (${total})`}
+                {typeof statusCounts[s] === "number"
+                  ? ` (${statusCounts[s]})`
+                  : s === filter
+                    ? ` (${total})`
+                    : ""}
               </button>
             )
           )}

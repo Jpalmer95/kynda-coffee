@@ -1,1030 +1,1245 @@
 "use client";
 
 import React, { useState, useCallback, useRef, useEffect, useMemo } from "react";
+import Link from "next/link";
 import type { Product } from "@/types";
 import {
   Sparkles,
   Package,
-  Palette,
   Wand2,
   ShoppingCart,
-  Info,
   Save,
   FolderOpen,
   Trash2,
   Check,
+  Lock,
+  Box,
+  ShieldCheck,
+  Loader2,
+  AlertTriangle,
+  Truck,
+  Store,
+  Sticker,
+  Layers,
+  ExternalLink,
+  RefreshCw,
 } from "lucide-react";
 import {
-  DesignCanvas,
-  type DesignCanvasHandle,
-  type DesignLayer,
-} from "@/components/design-studio/DesignCanvas";
-import { ProductCatalog } from "@/components/design-studio/ProductCatalog";
-import { VariantSelector } from "@/components/design-studio/VariantSelector";
-import { PresetDesigns } from "@/components/design-studio/PresetDesigns";
+  StickerStudioCanvas,
+  type StickerStudioCanvasHandle,
+  type SurfaceLayersMap,
+} from "@/components/design-studio/StickerStudioCanvas";
+import { Studio3DPreview } from "@/components/design-studio/Studio3DPreview";
 import { useCartStore } from "@/hooks/useCart";
 import { formatPrice } from "@/lib/utils";
-import {
-  PRINTFUL_CATALOG,
-  PRODUCT_MARKUP,
-  type PrintfulProduct,
-  type ProductVariant,
-  type DefaultDesign,
-  KYND_LOGO,
-  calculateRetailPrice,
-  getBestProductImage,
-  resolveVariant,
-} from "@/lib/printful/catalog";
+import { DEFAULT_DESIGNS, KYND_LOGO } from "@/lib/printful/catalog";
 import {
   DESIGN_RECOMMENDATIONS,
   type DesignTheme,
 } from "@/lib/designs/recommendations";
+import { getUnifiedDropshipCatalog } from "@/lib/dropship/providers";
+import {
+  remapLayersToSurface,
+  type StudioLayerLike,
+  type SurfacePreflightResult,
+} from "@/lib/dropship/placement-spec";
+import type {
+  Customization3DSpec,
+  DropshipProduct,
+  DropshipProviderId,
+  DropshipVariant,
+  PrintSurfaceSpec,
+  ProductCategoryGroup,
+} from "@/lib/dropship/types";
+import type { VerifiedQuote } from "@/lib/dropship/quote-validator";
 
-type StudioTab = "products" | "presets" | "generate" | "saved";
+type StudioTab = "catalog" | "stickers" | "generate" | "saved";
 
-interface SavedDesign {
+interface SavedStudioDesign {
   id: string;
   name: string;
-  product_id: string | null;
-  variant_id: number | null;
-  product_type: string | null;
-  layers: DesignLayer[];
-  view: string;
+  product_id: string;
+  variant_id: string | null;
+  surface_layers: SurfaceLayersMap;
+  customization_3d?: Customization3DSpec | null;
   thumbnail_url: string | null;
-  prompt: string | null;
   created_at: string;
-  updated_at: string;
-  /** "cloud" = saved to profile (Supabase) · "session" = this browser only */
-  source?: "cloud" | "session";
+  source: "cloud" | "session";
 }
 
-const DEFAULT_PRODUCT = PRINTFUL_CATALOG[0]; // Unisex Tee
-const AUTOSAVE_DELAY_MS = 30_000; // 30 seconds of inactivity
-const SESSION_DESIGNS_KEY = "kynda_session_designs_v1";
+interface CuratedInspiration {
+  id: string;
+  name: string;
+  image_url: string;
+  tags?: string[];
+  trending?: boolean;
+}
 
-// ── Session (anonymous) design persistence — localStorage ──
-function readSessionDesigns(): SavedDesign[] {
+interface ProviderStatus {
+  id: DropshipProviderId;
+  name: string;
+  supports3D: boolean;
+  configured: boolean;
+}
+
+const SESSION_KEY = "kynda_nextgen_studio_designs_v2";
+
+function readLocalDesigns(): SavedStudioDesign[] {
   if (typeof window === "undefined") return [];
   try {
-    const raw = window.localStorage.getItem(SESSION_DESIGNS_KEY);
-    const arr = raw ? JSON.parse(raw) : [];
-    return Array.isArray(arr) ? arr : [];
+    const raw = window.localStorage.getItem(SESSION_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
   } catch {
     return [];
   }
 }
 
-function writeSessionDesigns(designs: SavedDesign[]) {
+function writeLocalDesigns(list: SavedStudioDesign[]) {
   if (typeof window === "undefined") return;
   try {
-    // Keep the most recent 12; drop bulky thumbnails beyond the first few
-    const trimmed = designs.slice(0, 12).map((d, i) => ({
-      ...d,
-      thumbnail_url: i < 6 ? d.thumbnail_url : null,
-    }));
-    window.localStorage.setItem(SESSION_DESIGNS_KEY, JSON.stringify(trimmed));
+    window.localStorage.setItem(SESSION_KEY, JSON.stringify(list.slice(0, 12)));
   } catch {
-    // Quota exceeded — retry without any thumbnails
-    try {
-      const slim = designs.slice(0, 12).map((d) => ({ ...d, thumbnail_url: null }));
-      window.localStorage.setItem(SESSION_DESIGNS_KEY, JSON.stringify(slim));
-    } catch {
-      /* give up silently */
-    }
+    // ignore quota errors
   }
 }
 
-export default function DesignStudioPage() {
-  const canvasRef = useRef<DesignCanvasHandle>(null);
-  const autosaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+function default3DSpecFor(product: DropshipProduct): Customization3DSpec {
+  const f = product.spec3D?.filaments[0];
+  return {
+    filamentId: f?.id ?? "matte-forest",
+    material: f?.material ?? "Matte PLA",
+    colorName: f?.colorName ?? "Kynda Forest Green",
+    colorHex: f?.colorHex ?? "#1B3A26",
+    embossText: "KYNDA COFFEE",
+    embossDepthMm: 1.2,
+    infillPct: 20,
+    finish: "matte",
+  };
+}
 
-  const [activeTab, setActiveTab] = useState<StudioTab>("products");
-  const [selectedProduct, setSelectedProduct] = useState<PrintfulProduct>(DEFAULT_PRODUCT);
-  const [selectedVariant, setSelectedVariant] = useState<ProductVariant | null>(
-    () => resolveVariant(DEFAULT_PRODUCT) ?? null
+export default function NextGenDesignStudioPage() {
+  const canvasRef = useRef<StickerStudioCanvasHandle>(null);
+  const catalog = useMemo(() => getUnifiedDropshipCatalog(), []);
+
+  const [activeTab, setActiveTab] = useState<StudioTab>("catalog");
+  const [categoryFilter, setCategoryFilter] = useState<ProductCategoryGroup | "all">("all");
+  const [providerFilter, setProviderFilter] = useState<DropshipProviderId | "all">("all");
+  const [providers, setProviders] = useState<ProviderStatus[]>([]);
+
+  const [selectedProduct, setSelectedProduct] = useState<DropshipProduct>(catalog[0]);
+  const [selectedVariant, setSelectedVariant] = useState<DropshipVariant | null>(
+    catalog[0]?.variants[0] ?? null
   );
-  const [view, setView] = useState<"front" | "back">("front");
+  const [activeSurfaceId, setActiveSurfaceId] = useState<PrintSurfaceSpec["surfaceId"]>(
+    catalog[0]?.surfaces[0]?.surfaceId ?? "front"
+  );
+  const [surfaceLayers, setSurfaceLayers] = useState<SurfaceLayersMap>({});
+  const [preflights, setPreflights] = useState<Record<string, SurfacePreflightResult>>({});
+  const [spec3D, setSpec3D] = useState<Customization3DSpec>(() =>
+    default3DSpecFor(catalog.find((p) => p.is3D) ?? catalog[0])
+  );
+  const [logo3DUrl, setLogo3DUrl] = useState<string | null>(KYND_LOGO.url);
 
-  // AI Generation state
+  // Quantity, destination ZIP test, and local pickup
+  const [quantity, setQuantity] = useState(1);
+  const [testZip, setTestZip] = useState("78657");
+  const [localPickup, setLocalPickup] = useState(false);
+
+  // Live verified quote from `/api/dropship/quote`
+  const [liveQuote, setLiveQuote] = useState<VerifiedQuote | null>(null);
+  const [quoting, setQuoting] = useState(false);
+  const [quoteError, setQuoteError] = useState<string | null>(null);
+  const [showProfitBreakdown, setShowProfitBreakdown] = useState(true);
+
+  // Community / curated inspiration
+  const [curatedDesigns, setCuratedDesigns] = useState<CuratedInspiration[]>([]);
+  const [ideaTheme, setIdeaTheme] = useState<DesignTheme>("kynda-brand");
+
+  // AI generation
   const [prompt, setPrompt] = useState("");
-  const [style, setStyle] = useState<string | null>(null);
-  const [recTheme, setRecTheme] = useState<DesignTheme | null>(null);
   const [isGenerating, setIsGenerating] = useState(false);
-  const [generatedPreview, setGeneratedPreview] = useState<{
-    url: string;
-    prompt: string;
-  } | null>(null);
-  const [credits, setCredits] = useState({ free: 10, paid: 0 });
-
-  // Canvas state
-  const [currentLayers, setCurrentLayers] = useState<DesignLayer[]>([]);
-
-  // Deep link: /studio?design=<curated id> (from the Shop "Fresh Designs" rail)
-  // Loads the curated design image onto the canvas as a sticker.
-  const deepLinkHandled = useRef(false);
-  useEffect(() => {
-    if (deepLinkHandled.current || typeof window === "undefined") return;
-    const id = new URLSearchParams(window.location.search).get("design");
-    if (!id) return;
-    deepLinkHandled.current = true;
-    (async () => {
-      try {
-        const res = await fetch("/api/studio-designs");
-        if (!res.ok) return;
-        const data = await res.json();
-        const d = (data.designs ?? []).find((x: any) => x.id === id);
-        if (d?.image_url) {
-          // Give the canvas a tick to mount before adding the layer
-          setTimeout(() => {
-            canvasRef.current?.addLayerFromUrl(d.image_url, "sticker", d.name);
-          }, 600);
-        }
-      } catch {
-        /* deep link is best-effort */
-      }
-    })();
-  }, []);
-
-  // Design persistence state
-  const [currentDesignId, setCurrentDesignId] = useState<string | null>(null);
-  const [isSaving, setIsSaving] = useState(false);
-  const [saveStatus, setSaveStatus] = useState<
-    "idle" | "saved" | "saved-local" | "unsaved" | "saving" | "error"
-  >("idle");
-  const [savedDesigns, setSavedDesigns] = useState<SavedDesign[]>([]);
-  const [isLoadingDesigns, setIsLoadingDesigns] = useState(false);
-
-  const addItem = useCartStore((s) => s.addItem);
-  // Pricing: live profit-guaranteed engine quote (Epic 2 via /api/printful/estimate),
-  // with the local tiered-markup calc as instant fallback while the quote loads.
-  const fallbackRetailPrice = calculateRetailPrice(selectedProduct, selectedVariant || undefined);
-  const [engineQuote, setEngineQuote] = useState<{
-    retail_cents: number;
-    estimated_profit_cents: number;
-    pricing?: { profitable: boolean };
-  } | null>(null);
-  const retailPrice = engineQuote?.retail_cents ?? fallbackRetailPrice;
-
-  // Re-quote whenever the product/variant changes.
-  useEffect(() => {
-    let cancelled = false;
-    setEngineQuote(null);
-    (async () => {
-      try {
-        const res = await fetch("/api/printful/estimate", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            product_id: selectedProduct.id,
-            variant_id: selectedVariant?.id,
-          }),
-        });
-        if (!res.ok) return;
-        const data = await res.json();
-        if (!cancelled && typeof data.retail_cents === "number") {
-          setEngineQuote(data);
-        }
-      } catch {
-        /* fallback price already shown */
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [selectedProduct.id, selectedVariant?.id]);
-
-  const handleSelectProduct = useCallback(
-    (product: PrintfulProduct) => {
-      setSelectedProduct(product);
-      // Default to the first real variant so pricing + the color-matched
-      // mockup photo are correct immediately.
-      setSelectedVariant(resolveVariant(product) ?? null);
-      setView("front");
-      // Clear the canvas on product change
-      canvasRef.current?.clearLayers();
-      // Switching products starts a NEW design — never overwrite the
-      // previous product's saved design.
-      setCurrentDesignId(null);
-      setSaveStatus("idle");
-    },
-    []
+  const [generatedArt, setGeneratedArt] = useState<{ url: string; prompt: string } | null>(
+    null
   );
+  const [genError, setGenError] = useState<string | null>(null);
 
-  const handleDesignChange = useCallback((layers: DesignLayer[]) => {
-    setCurrentLayers(layers);
-    // Mark as unsaved when layers change (and we have layers)
-    if (layers.length > 0) {
-      setSaveStatus("unsaved");
-    }
+  // Saved designs & Cart action
+  const [savedDesigns, setSavedDesigns] = useState<SavedStudioDesign[]>([]);
+  const [addingToCart, setAddingToCart] = useState(false);
+  const [cartFeedback, setCartFeedback] = useState<string | null>(null);
+  const addItem = useCartStore((s) => s.addItem);
+
+  const activeSurface = useMemo(() => {
+    return (
+      selectedProduct.surfaces.find((s) => s.surfaceId === activeSurfaceId) ??
+      selectedProduct.surfaces[0]
+    );
+  }, [selectedProduct, activeSurfaceId]);
+
+  // Load live provider readiness + curated studio inspiration + local saved designs
+  useEffect(() => {
+    setSavedDesigns(readLocalDesigns());
+    fetch("/api/dropship/quote")
+      .then((r) => r.json())
+      .then((d) => {
+        if (Array.isArray(d.providers)) setProviders(d.providers);
+      })
+      .catch(() => {});
+
+    fetch("/api/studio-designs")
+      .then((r) => r.json())
+      .then((d) => {
+        if (Array.isArray(d.designs)) setCuratedDesigns(d.designs);
+      })
+      .catch(() => {});
   }, []);
 
-  // ── Autosave: fires 30s after the last canvas change ──
-  useEffect(() => {
-    if (saveStatus !== "unsaved" || currentLayers.length === 0) return;
+  // Active placements payload derived from current surface layers
+  const activePlacementsSummary = useMemo(() => {
+    if (selectedProduct.is3D) {
+      const s = selectedProduct.surfaces[0];
+      return s
+        ? [
+            {
+              surfaceId: s.surfaceId,
+              vendorPlacementKey: s.vendorPlacementKey,
+              layerCount: spec3D.embossText?.trim() || logo3DUrl ? 1 : 0,
+              hasText: Boolean(spec3D.embossText?.trim()),
+              hasUpload: Boolean(logo3DUrl),
+            },
+          ]
+        : [];
+    }
 
-    // Clear any existing timer
-    if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
+    const list = selectedProduct.surfaces
+      .map((s) => {
+        const vis = (surfaceLayers[s.surfaceId] ?? []).filter(
+          (l) => l.visible !== false
+        );
+        if (vis.length === 0) return null;
+        return {
+          surfaceId: s.surfaceId,
+          vendorPlacementKey: s.vendorPlacementKey,
+          layerCount: vis.length,
+          hasText: vis.some((l) => l.type === "text"),
+          hasUpload: vis.some((l) => l.type === "upload" || l.type === "sticker"),
+          estimatedMinDpi: preflights[s.surfaceId]?.estimatedMinDpi ?? undefined,
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null);
 
-    autosaveTimerRef.current = setTimeout(() => {
-      handleSaveDesign(true);
-    }, AUTOSAVE_DELAY_MS);
+    // Always include primary surface for base quote even before first sticker drops
+    if (list.length === 0 && selectedProduct.surfaces[0]) {
+      const s = selectedProduct.surfaces[0];
+      return [
+        {
+          surfaceId: s.surfaceId,
+          vendorPlacementKey: s.vendorPlacementKey,
+          layerCount: 1,
+        },
+      ];
+    }
+    return list;
+  }, [selectedProduct, surfaceLayers, preflights, spec3D, logo3DUrl]);
 
-    return () => {
-      if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
-    };
-
-  }, [currentLayers, saveStatus]);
-
-  // ── Save design: profile (Supabase) when signed in, else this browser ──
-  // `asNew` forces a brand-new design instead of updating the current one.
-  async function handleSaveDesign(isAutosave = false, asNew = false) {
-    if (currentLayers.length === 0) return;
-    setIsSaving(true);
-    setSaveStatus("saving");
-
-    const effectiveDesignId = asNew ? null : currentDesignId;
-
-    // Generate thumbnail from canvas
-    const thumbnail = canvasRef.current?.exportThumbnail() || null;
-    // Unique, human-readable name per design (avoids every save looking identical)
-    const baseName = `${selectedProduct.name} — ${new Date().toLocaleDateString("en-US", { month: "short", day: "numeric" })} ${new Date().toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" })}`;
-
-    // Local/session fallback used when the user isn't signed in (or the
-    // network fails) — the design is never lost.
-    const saveToSession = () => {
-      const now = new Date().toISOString();
-      const id =
-        effectiveDesignId && effectiveDesignId.startsWith("session-")
-          ? effectiveDesignId
-          : `session-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-      const entry: SavedDesign = {
-        id,
-        name: baseName,
-        product_id: selectedProduct.id,
-        variant_id: selectedVariant?.id ?? null,
-        product_type: selectedProduct.id,
-        layers: currentLayers,
-        view,
-        thumbnail_url: thumbnail,
-        prompt: prompt || null,
-        created_at: now,
-        updated_at: now,
-        source: "session",
-      };
-      const existing = readSessionDesigns().filter((d) => d.id !== id);
-      writeSessionDesigns([entry, ...existing]);
-      setCurrentDesignId(id);
-      setSaveStatus("saved-local");
-    };
-
+  // Fetch live verified quote whenever configuration changes (debounced 250ms)
+  const fetchLiveQuote = useCallback(async () => {
+    setQuoting(true);
+    setQuoteError(null);
     try {
-      // Session-only designs always stay local until the user signs in;
-      // trying to "update" them server-side would 404.
-      const isSessionDesign = effectiveDesignId?.startsWith("session-");
-
-      const payload = {
-        id: isSessionDesign ? undefined : effectiveDesignId || undefined,
-        // Keep the original name when updating an existing design
-        name: effectiveDesignId && !isSessionDesign ? undefined : baseName,
-        product_id: selectedProduct.id,
-        variant_id: selectedVariant?.id || null,
-        product_type: selectedProduct.id,
-        layers: currentLayers,
-        view,
-        thumbnail_url: thumbnail,
-        prompt: prompt || null,
-      };
-
-      const res = await fetch("/api/designs/save", {
+      const res = await fetch("/api/dropship/quote", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
+        body: JSON.stringify({
+          product_id: selectedProduct.id,
+          variant_id: selectedVariant?.id,
+          quantity,
+          placements: activePlacementsSummary,
+          customization_3d: selectedProduct.is3D
+            ? { ...spec3D, embossLogoUrl: logo3DUrl ?? undefined }
+            : null,
+          recipient: testZip.trim()
+            ? { zip: testZip.trim(), country_code: "US" }
+            : null,
+          local_pickup: Boolean(selectedProduct.supportsLocalPickup && localPickup),
+        }),
       });
-
       const data = await res.json();
-
       if (!res.ok) {
-        if (res.status === 401) {
-          // Not signed in — save to this browser instead of failing.
-          saveToSession();
-        } else {
-          if (!isAutosave) console.error("Save failed:", data.error);
-          setSaveStatus("error");
-        }
-        return;
-      }
-
-      // Track the design ID so future saves update instead of creating duplicates
-      if (data.design?.id) {
-        setCurrentDesignId(data.design.id);
-        // If this design previously lived in session storage, retire the local copy.
-        if (isSessionDesign && effectiveDesignId) {
-          writeSessionDesigns(readSessionDesigns().filter((d) => d.id !== effectiveDesignId));
-        }
-      }
-      setSaveStatus("saved");
-
-      // Refresh saved designs list if we're on the saved tab
-      if (activeTab === "saved") {
-        fetchSavedDesigns();
+        setQuoteError(data.error || "Live quote failed");
+      } else if (data.quote) {
+        setLiveQuote(data.quote);
       }
     } catch {
-      // Network failure — still preserve the work locally.
-      try {
-        saveToSession();
-      } catch {
-        setSaveStatus("error");
-        if (!isAutosave) alert("Failed to save design. Please try again.");
-      }
+      setQuoteError("Could not reach live pricing validator");
     } finally {
-      setIsSaving(false);
+      setQuoting(false);
     }
-  }
+  }, [
+    selectedProduct,
+    selectedVariant,
+    quantity,
+    activePlacementsSummary,
+    spec3D,
+    logo3DUrl,
+    testZip,
+    localPickup,
+  ]);
 
-  // ── Load saved designs: Supabase (when signed in) + this browser ──
-  async function fetchSavedDesigns() {
-    setIsLoadingDesigns(true);
-    const session = readSessionDesigns().map((d) => ({ ...d, source: "session" as const }));
-    try {
-      const res = await fetch("/api/designs/save");
-      if (!res.ok) {
-        setSavedDesigns(session);
-        return;
+  useEffect(() => {
+    const t = setTimeout(() => {
+      fetchLiveQuote();
+    }, 250);
+    return () => clearTimeout(t);
+  }, [fetchLiveQuote]);
+
+  // Switch product while smoothly remapping existing stickers into the new product's bounding box!
+  const handleSelectProduct = (nextProduct: DropshipProduct) => {
+    const prevPrimary = selectedProduct.surfaces[0];
+    const nextPrimary = nextProduct.surfaces[0];
+
+    if (!selectedProduct.is3D && !nextProduct.is3D && prevPrimary && nextPrimary) {
+      const existingPrimaryLayers = surfaceLayers[prevPrimary.surfaceId] ?? [];
+      if (existingPrimaryLayers.length > 0) {
+        const remapped = remapLayersToSurface(
+          existingPrimaryLayers,
+          prevPrimary,
+          nextPrimary
+        );
+        const nextMap: SurfaceLayersMap = {
+          [nextPrimary.surfaceId]: remapped,
+        };
+        // Preserve back layers if both products support back printing
+        const prevBack = selectedProduct.surfaces.find((s) => s.surfaceId === "back");
+        const nextBack = nextProduct.surfaces.find((s) => s.surfaceId === "back");
+        if (prevBack && nextBack && (surfaceLayers.back?.length ?? 0) > 0) {
+          nextMap.back = remapLayersToSurface(surfaceLayers.back, prevBack, nextBack);
+        }
+        setSurfaceLayers(nextMap);
       }
-      const data = await res.json();
-      const cloud: SavedDesign[] = (data.designs ?? []).map((d: SavedDesign) => ({
-        ...d,
-        source: "cloud" as const,
-      }));
-      setSavedDesigns([...cloud, ...session]);
-    } catch {
-      setSavedDesigns(session);
-    } finally {
-      setIsLoadingDesigns(false);
-    }
-  }
-
-  // ── Load a saved design back onto the canvas ──
-  function handleLoadDesign(design: SavedDesign) {
-    // Restore the product if different
-    const product = PRINTFUL_CATALOG.find(
-      (p) => p.id === design.product_id || p.id === design.product_type
-    );
-    if (product) {
-      setSelectedProduct(product);
-      // Restore variant if available, else default to the first
-      const variant = design.variant_id
-        ? product.variants.find((v) => v.id === design.variant_id)
-        : undefined;
-      setSelectedVariant(variant ?? resolveVariant(product) ?? null);
     }
 
-    // Restore view
-    if (design.view === "back" || design.view === "front") {
-      setView(design.view);
+    setSelectedProduct(nextProduct);
+    setSelectedVariant(nextProduct.variants[0] ?? null);
+    setActiveSurfaceId(nextPrimary?.surfaceId ?? "front");
+    setLocalPickup(Boolean(nextProduct.supportsLocalPickup));
+    if (nextProduct.is3D) {
+      setSpec3D(default3DSpecFor(nextProduct));
     }
+    setCartFeedback(null);
+  };
 
-    // Load layers onto canvas
-    canvasRef.current?.loadLayers(design.layers);
-    setCurrentLayers(design.layers);
-    setCurrentDesignId(design.id);
-    setSaveStatus(design.source === "session" ? "saved-local" : "saved");
-    setActiveTab("products");
-  }
-
-  // ── Delete a saved design ──
-  async function handleDeleteDesign(designId: string) {
-    if (!confirm("Delete this design?")) return;
-
-    if (designId.startsWith("session-")) {
-      writeSessionDesigns(readSessionDesigns().filter((d) => d.id !== designId));
-      setSavedDesigns((prev) => prev.filter((d) => d.id !== designId));
-      if (currentDesignId === designId) {
-        setCurrentDesignId(null);
-        setSaveStatus("idle");
-      }
+  const handleDropSticker = (url: string, name: string) => {
+    if (selectedProduct.is3D) {
+      setLogo3DUrl(url);
       return;
     }
+    canvasRef.current?.addLayerFromUrl(url, "sticker", name);
+  };
 
-    try {
-      await fetch(`/api/designs/${designId}`, { method: "DELETE" });
-      setSavedDesigns((prev) => prev.filter((d) => d.id !== designId));
-      if (currentDesignId === designId) {
-        setCurrentDesignId(null);
-        setSaveStatus("idle");
-      }
-    } catch {
-      alert("Failed to delete design.");
-    }
-  }
-
-  // ── Tab switch: load designs when switching to saved tab ──
-  useEffect(() => {
-    if (activeTab === "saved") {
-      fetchSavedDesigns();
-    }
-  }, [activeTab]);
-
-  // Cleanup autosave timer on unmount
-  useEffect(() => {
-    return () => {
-      if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
-    };
-  }, []);
-
-  // Imperative add-to-canvas
-  const addImageToCanvas = useCallback(
-    (
-      design:
-        | DefaultDesign
-        | { id: string; name: string; url: string; type: "sticker" }
-    ) => {
-      const imageUrl =
-        "imageUrl" in design && design.imageUrl ? design.imageUrl : (design as any).url;
-      const type = (design as any).type === "sticker" ? "sticker" : "generated";
-      if (imageUrl) {
-        canvasRef.current?.addLayerFromUrl(imageUrl, type as any, design.name);
-        setActiveTab("products");
-      }
-    },
-    []
-  );
-
-  const addKyndaLogo = useCallback(() => {
-    canvasRef.current?.addLayerFromUrl(KYND_LOGO.url, "logo", KYND_LOGO.name);
-  }, []);
-
-  const generateDesign = async () => {
+  // AI Artwork Generation
+  const handleGenerateAI = async (e: React.FormEvent) => {
+    e.preventDefault();
     if (!prompt.trim()) return;
     setIsGenerating(true);
-
+    setGenError(null);
     try {
-      // Content moderation gate — check prompt before generation
-      const modRes = await fetch("/api/designs/moderate", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: prompt.trim() }),
-      });
-      const modData = await modRes.json();
-
-      if (!modData.safe) {
-        alert(modData.message || "Your prompt contains inappropriate content. Please revise.");
-        return;
-      }
-
       const res = await fetch("/api/designs/generate", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           prompt: prompt.trim(),
-          style_preset: style,
-          product_type: selectedProduct.id,
-          theme: recTheme ?? undefined,
-          brand_aware: recTheme === "kynda-brand",
+          theme: ideaTheme,
+          brand_aware: ideaTheme === "kynda-brand",
         }),
       });
-
       const data = await res.json();
       if (!res.ok) {
-        alert(data.error || "Generation failed");
-        return;
+        setGenError(data.message || data.error || "Generation failed");
+      } else if (data.image_url) {
+        setGeneratedArt({ url: data.image_url, prompt: prompt.trim() });
       }
-
-      setGeneratedPreview({ url: data.image_url, prompt: data.prompt });
-      if (data.credits_remaining) setCredits(data.credits_remaining);
-
-      // Auto-add to canvas
-      canvasRef.current?.addLayerFromUrl(
-        data.image_url,
-        "generated",
-        "AI Design"
-      );
-      setActiveTab("products");
     } catch {
-      alert("Something went wrong generating the design.");
+      setGenError("AI generation request failed");
     } finally {
       setIsGenerating(false);
     }
   };
 
-  const handleAddToCart = async () => {
-    if (currentLayers.length === 0) {
-      alert("Add something to your design first — upload art, pick a preset, or generate with AI!");
-      return;
-    }
-
-    // Profitability guardrail — prefer the live engine quote (covers Printful
-    // cost + shipping + payment fees + target margin); fall back to the local
-    // tiered-markup math when the quote hasn't loaded.
-    if (engineQuote) {
-      if (engineQuote.pricing && engineQuote.pricing.profitable === false) {
-        alert("This product configuration doesn't meet our pricing requirements. Please select a different variant or contact us.");
-        return;
-      }
-    } else {
-      const markup = PRODUCT_MARKUP[selectedProduct.category];
-      const baseCost = selectedProduct.basePriceCents + (selectedVariant?.additionalPriceCents || 0);
-      const profitCents = retailPrice - baseCost - markup.shippingBufferCents;
-
-      if (profitCents < 100) {
-        // Less than $1 profit — block the order
-        alert("This product configuration doesn't meet our pricing requirements. Please select a different variant or contact us.");
-        return;
-      }
-    }
-
-    // Image moderation gate — check canvas thumbnail before adding to cart
-    if (isSaving) return; // Don't double-submit
-
-    try {
-      const thumbnail = canvasRef.current?.exportThumbnail();
-      if (thumbnail) {
-        const modRes = await fetch("/api/designs/moderate", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ image_url: thumbnail }),
-        });
-        const modData = await modRes.json();
-
-        if (!modData.safe) {
-          alert(modData.message || "This design contains inappropriate content and cannot be ordered.");
-          return;
-        }
-      }
-    } catch {
-      // Fail open — Printful also moderates at production time
-      console.warn("Image moderation check failed, proceeding with order");
-    }
-
-    const product: Product = {
-      id: `custom-${selectedProduct.id}-${Date.now()}`,
-      slug: `custom-${selectedProduct.id}`,
-      name: `Custom ${selectedProduct.name}`,
-      description: `Custom designed ${selectedProduct.name}${
-        selectedVariant?.size ? ` - ${selectedVariant.size}` : ""
-      }${selectedVariant?.colorName ? ` (${selectedVariant.colorName})` : ""}`,
-      category:
-        selectedProduct.category === "apparel"
-          ? "merch-apparel"
-          : selectedProduct.category === "drinkware"
-            ? "merch-drinkware"
-            : selectedProduct.category === "wall-art"
-              ? "merch-wall-art"
-              : "merch-accessories",
-      price_cents: retailPrice,
-      images: [selectedProduct.imageUrl],
-      source: "design_studio",
-      track_inventory: false,
-      is_active: true,
-      is_featured: false,
+  // Save current studio session locally
+  const handleSaveSession = () => {
+    const thumb = selectedProduct.is3D ? null : canvasRef.current?.exportThumbnail() ?? null;
+    const entry: SavedStudioDesign = {
+      id: `local-${Date.now()}`,
+      name: `${selectedProduct.name} · ${new Date().toLocaleTimeString("en-US", {
+        hour: "numeric",
+        minute: "2-digit",
+      })}`,
+      product_id: selectedProduct.id,
+      variant_id: selectedVariant?.id ?? null,
+      surface_layers: surfaceLayers,
+      customization_3d: selectedProduct.is3D ? spec3D : null,
+      thumbnail_url: thumb,
       created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-      design_data: {
-        product_id: selectedProduct.id,
-        printful_product_id: selectedProduct.printfulId,
-        printful_variant_id: selectedVariant?.id,
-        variant_size: selectedVariant?.size,
-        variant_color: selectedVariant?.colorName,
-        layers: currentLayers,
-        view,
-      },
-    } as Product;
-
-    addItem(product, 1);
-    window.location.href = "/shop/merch/checkout";
+      source: "session",
+    };
+    const next = [entry, ...savedDesigns].slice(0, 12);
+    setSavedDesigns(next);
+    writeLocalDesigns(next);
+    setCartFeedback("Design saved to your studio library!");
   };
 
-  const hasDesign = currentLayers.length > 0;
+  // Export & upload exact-spec printfile PNGs, then add to cart with verified quote token!
+  const handleAddToCart = async () => {
+    if (!liveQuote) return;
+    setAddingToCart(true);
+    setCartFeedback(null);
+
+    try {
+      const uploadedPlacements: Array<{
+        surfaceId: PrintSurfaceSpec["surfaceId"];
+        vendorPlacementKey: string;
+        printFileUrl?: string;
+        layerCount: number;
+        estimatedMinDpi?: number;
+      }> = [];
+
+      let previewThumb = selectedProduct.imageUrl;
+
+      if (!selectedProduct.is3D) {
+        const composites =
+          (await canvasRef.current?.exportCompositePrintFiles()) ?? [];
+        if (composites.length === 0) {
+          setCartFeedback("Add at least one sticker, uploaded photo, or text layer first!");
+          setAddingToCart(false);
+          return;
+        }
+
+        previewThumb = canvasRef.current?.exportThumbnail() || selectedProduct.imageUrl;
+
+        for (const comp of composites) {
+          let uploadedUrl: string | undefined;
+          try {
+            const upRes = await fetch("/api/designs/upload-printfile", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                product_id: selectedProduct.id,
+                surface_id: comp.surfaceId,
+                data_url: comp.dataUrl,
+              }),
+            });
+            if (upRes.ok) {
+              const upData = await upRes.json();
+              uploadedUrl = upData.url;
+            }
+          } catch {
+            // Best-effort upload; server checkout validates before vendor dispatch
+          }
+
+          uploadedPlacements.push({
+            surfaceId: comp.surfaceId,
+            vendorPlacementKey: comp.vendorPlacementKey,
+            printFileUrl: uploadedUrl,
+            layerCount: comp.layerCount,
+            estimatedMinDpi: comp.estimatedMinDpi ?? undefined,
+          });
+        }
+      } else {
+        const s = selectedProduct.surfaces[0];
+        if (s) {
+          uploadedPlacements.push({
+            surfaceId: s.surfaceId,
+            vendorPlacementKey: s.vendorPlacementKey,
+            printFileUrl: logo3DUrl || undefined,
+            layerCount: 1,
+          });
+        }
+      }
+
+      const allLayersFlat: StudioLayerLike[] = Object.values(surfaceLayers).flat();
+
+      const cartProduct: Product = {
+        id: `custom-${selectedProduct.id}-${Date.now()}`,
+        slug: `custom-${selectedProduct.id}`,
+        name: `Custom ${selectedProduct.name}`,
+        description: `${selectedProduct.providerLabel} · ${selectedVariant?.name ?? "Custom"}`,
+        category: selectedProduct.pricingProfileKey as any,
+        price_cents: liveQuote.unitRetailCents,
+        images: [previewThumb],
+        is_active: true,
+        is_featured: false,
+        in_stock: true,
+        source: "design_studio",
+        design_data: {
+          product_id: selectedProduct.id,
+          provider: selectedProduct.provider,
+          variant_id: selectedVariant?.id,
+          printful_product_id:
+            selectedProduct.provider === "printful"
+              ? Number(selectedProduct.vendorProductId)
+              : undefined,
+          printful_variant_id:
+            selectedProduct.provider === "printful"
+              ? Number(selectedVariant?.vendorVariantId)
+              : undefined,
+          variant_size: selectedVariant?.size,
+          variant_color: selectedProduct.is3D
+            ? `${spec3D.colorName} (${spec3D.material})`
+            : selectedVariant?.colorName,
+          placements: uploadedPlacements,
+          customization_3d: selectedProduct.is3D
+            ? { ...spec3D, embossLogoUrl: logo3DUrl ?? undefined }
+            : null,
+          quote_token: liveQuote.quoteToken,
+          local_pickup: Boolean(selectedProduct.supportsLocalPickup && localPickup),
+          layers: allLayersFlat,
+          view: activeSurface.surfaceId,
+        },
+      } as any;
+
+      addItem(cartProduct, quantity);
+      setCartFeedback(
+        `Added to cart at verified price ${formatPrice(liveQuote.totalRetailCents)}! Ready for test checkout.`
+      );
+    } catch (err) {
+      setCartFeedback(
+        err instanceof Error ? err.message : "Could not add custom order to cart."
+      );
+    } finally {
+      setAddingToCart(false);
+    }
+  };
+
+  const filteredCatalog = useMemo(() => {
+    return catalog.filter((p) => {
+      if (categoryFilter !== "all" && p.category !== categoryFilter) return false;
+      if (providerFilter !== "all" && p.provider !== providerFilter) return false;
+      return true;
+    });
+  }, [catalog, categoryFilter, providerFilter]);
+
+  const totalLayerCount = useMemo(
+    () =>
+      Object.values(surfaceLayers).reduce(
+        (sum, arr) => sum + arr.filter((l) => l.visible !== false).length,
+        0
+      ),
+    [surfaceLayers]
+  );
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 pt-8 pb-24 text-espresso">
-      {/* Header */}
-      <div className="text-center mb-8">
-        <div className="inline-flex items-center gap-2 bg-forest/10 px-4 py-1.5 rounded-full text-forest text-sm mb-4">
-          <Sparkles size={14} />
-          AI-Powered Custom Merch
+    <div className="space-y-5">
+      {/* Private Lab Top Banner */}
+      <div className="rounded-2xl border border-amber-500/30 bg-gradient-to-r from-[#061B0E] via-[#13291B] to-[#1D2F23] p-5 text-sand shadow-soft">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <div className="inline-flex items-center gap-1.5 rounded-full bg-amber-400/15 border border-amber-400/30 px-3 py-1 text-[11px] font-semibold uppercase tracking-wider text-amber-200 mb-2">
+              <Lock className="h-3 w-3" /> Private Owner Lab · Hidden From Public Storefront
+            </div>
+            <h1 className="font-heading text-2xl sm:text-3xl font-bold text-white">
+              Next-Gen Custom Studio — 2D Merch + 3D Fab Lab
+            </h1>
+            <p className="mt-1 text-xs sm:text-sm text-sand/80 max-w-2xl">
+              Upload photos, strip backgrounds into layerable die-cut stickers, customize 3D-printed coffee gear,
+              and verify live vendor cost + shipping + Kynda profit margin at point of sale.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Link
+              href="/admin/pricing"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-white/20 bg-white/10 px-3 py-2 text-xs font-semibold text-white hover:bg-white/20"
+            >
+              Pricing Rules <ExternalLink className="h-3.5 w-3.5" />
+            </Link>
+            <Link
+              href="/shop/merch/checkout"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-forest-300 px-3.5 py-2 text-xs font-bold text-[#061B0E] hover:bg-white transition"
+            >
+              <ShoppingCart className="h-3.5 w-3.5" /> Merch Checkout
+            </Link>
+          </div>
         </div>
-        <h1 className="font-heading text-4xl sm:text-5xl lg:text-6xl tracking-tight">
-          Design Studio
-        </h1>
-        <p className="text-lg text-mocha mt-3 max-w-2xl mx-auto">
-          Owner workspace — refine designs and order samples here. When it&apos;s
-          ready, we&apos;ll flip the studio back on for customers.
-        </p>
+
+        {/* Connected Multi-Vendor Readiness Strip */}
+        {providers.length > 0 && (
+          <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-white/10 pt-3">
+            <span className="text-[11px] uppercase tracking-wider text-sand/60 mr-1">
+              Fulfillment Network:
+            </span>
+            {providers.map((prov) => (
+              <span
+                key={prov.id}
+                className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
+                  prov.configured
+                    ? "bg-green-500/20 text-green-200 border border-green-400/30"
+                    : "bg-white/10 text-sand/70 border border-white/15"
+                }`}
+              >
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    prov.configured ? "bg-green-400" : "bg-amber-300"
+                  }`}
+                />
+                {prov.name}
+                {prov.supports3D && " · 3D"}
+              </span>
+            ))}
+          </div>
+        )}
       </div>
 
-      {/* Main Layout */}
-      <div className="grid lg:grid-cols-[1fr_620px] gap-8 lg:gap-12">
-        {/* Left Panel: Tabs + Content */}
-        <div className="order-2 lg:order-1">
-          {/* Product Info Bar */}
-          <div className="bg-card rounded-xl p-4 mb-6 border border-latte/20">
-            <div className="flex items-start gap-3">
-              <img
-                src={getBestProductImage(selectedProduct, selectedVariant)}
-                alt={selectedProduct.name}
-                className="w-14 h-14 rounded-lg object-cover bg-white"
-                onError={(e) => {
-                  // Fall back to the catalog photo on failure
-                  const img = e.currentTarget;
-                  if (img.src !== selectedProduct.imageUrl) {
-                    img.src = selectedProduct.imageUrl;
-                  }
-                }}
-              />
-              <div className="flex-1 min-w-0">
-                <h2 className="font-semibold text-lg">{selectedProduct.name}</h2>
-                <p className="text-sm text-mocha line-clamp-1">
-                  {selectedProduct.description}
-                </p>
-              </div>
-              <div className="text-right">
-                <div className="text-2xl font-bold tabular-nums">
-                  {formatPrice(retailPrice)}
-                </div>
-                <div className="text-xs text-mocha">Made to order</div>
-              </div>
-            </div>
+      {/* Main 3-Column Studio Workspace */}
+      <div className="grid gap-5 xl:grid-cols-12 items-start">
+        {/* LEFT RAIL (4 cols): Blanks, Stickers & Inspiration, AI Gen, Saved */}
+        <div className="xl:col-span-4 rounded-2xl border border-latte/25 bg-card overflow-hidden">
+          <div className="grid grid-cols-4 border-b border-latte/20 bg-background/60">
+            {(
+              [
+                { id: "catalog", label: "Blanks", icon: Package },
+                { id: "stickers", label: "Stickers", icon: Sticker },
+                { id: "generate", label: "AI Art", icon: Wand2 },
+                { id: "saved", label: "Saved", icon: FolderOpen },
+              ] as const
+            ).map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setActiveTab(t.id)}
+                className={`flex flex-col items-center justify-center gap-1 py-3 text-[11px] font-semibold transition border-b-2 min-h-[54px] ${
+                  activeTab === t.id
+                    ? "border-forest text-forest bg-card"
+                    : "border-transparent text-mocha hover:text-espresso"
+                }`}
+              >
+                <t.icon className="h-4 w-4" />
+                {t.label}
+              </button>
+            ))}
           </div>
 
-          {/* Tabs */}
-          <div className="flex gap-1 mb-6 bg-card/50 rounded-xl p-1">
-            <button
-              onClick={() => setActiveTab("products")}
-              className={`flex-1 flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg text-sm font-medium transition ${
-                activeTab === "products"
-                  ? "bg-background text-espresso shadow-sm"
-                  : "text-mocha hover:text-espresso"
-              }`}
-            >
-              <Package size={16} /> Product
-            </button>
-            <button
-              onClick={() => setActiveTab("presets")}
-              className={`flex-1 flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg text-sm font-medium transition ${
-                activeTab === "presets"
-                  ? "bg-background text-espresso shadow-sm"
-                  : "text-mocha hover:text-espresso"
-              }`}
-            >
-              <Palette size={16} /> Designs
-            </button>
-            <button
-              onClick={() => setActiveTab("saved")}
-              className={`flex-1 flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg text-sm font-medium transition ${
-                activeTab === "saved"
-                  ? "bg-background text-espresso shadow-sm"
-                  : "text-mocha hover:text-espresso"
-              }`}
-            >
-              <FolderOpen size={16} /> My Designs
-            </button>
-            <button
-              onClick={() => setActiveTab("generate")}
-              className={`flex-1 flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg text-sm font-medium transition ${
-                activeTab === "generate"
-                  ? "bg-background text-espresso shadow-sm"
-                  : "text-mocha hover:text-espresso"
-              }`}
-            >
-              <Wand2 size={16} /> AI Create
-            </button>
-          </div>
-
-          {/* Tab Content */}
-          <div>
-            {activeTab === "products" && (
-              <div className="space-y-6">
-                <ProductCatalog
-                  selectedProduct={selectedProduct}
-                  onSelectProduct={handleSelectProduct}
-                />
-                <div className="border-t border-latte/20 pt-6">
-                  <VariantSelector
-                    product={selectedProduct}
-                    selectedVariant={selectedVariant}
-                    onSelectVariant={setSelectedVariant}
-                  />
-                </div>
-              </div>
-            )}
-
-            {activeTab === "presets" && (
-              <PresetDesigns
-                onSelectDesign={addImageToCanvas}
-                selectedProductId={selectedProduct.id}
-              />
-            )}
-
-            {activeTab === "saved" && (
-              <div className="space-y-4">
-                <div className="flex items-center justify-between">
-                  <h3 className="font-heading text-xl">My Saved Designs</h3>
-                  <button
-                    onClick={fetchSavedDesigns}
-                    className="text-sm text-forest hover:underline"
-                  >
-                    Refresh
-                  </button>
+          <div className="p-4 max-h-[760px] overflow-y-auto space-y-4">
+            {/* TAB 1: MULTI-VENDOR 2D & 3D CATALOG */}
+            {activeTab === "catalog" && (
+              <>
+                <div className="flex flex-wrap gap-1.5">
+                  {(
+                    [
+                      { key: "all", label: "All" },
+                      { key: "apparel", label: "Apparel" },
+                      { key: "drinkware", label: "Drinkware" },
+                      { key: "3d-printed", label: "3D Printed" },
+                      { key: "accessories", label: "Accessories" },
+                      { key: "wall-art", label: "Wall Art" },
+                    ] as const
+                  ).map((cat) => (
+                    <button
+                      key={cat.key}
+                      type="button"
+                      onClick={() => setCategoryFilter(cat.key)}
+                      className={`rounded-full px-2.5 py-1 text-[11px] font-semibold transition ${
+                        categoryFilter === cat.key
+                          ? "bg-forest text-white"
+                          : "bg-background text-mocha border border-latte/30 hover:text-espresso"
+                      }`}
+                    >
+                      {cat.label}
+                    </button>
+                  ))}
                 </div>
 
-                {isLoadingDesigns ? (
-                  <div className="text-center py-12 text-mocha">
-                    Loading your designs...
-                  </div>
-                ) : savedDesigns.length === 0 ? (
-                  <div className="text-center py-12">
-                    <FolderOpen size={40} className="mx-auto text-mocha/40 mb-3" />
-                    <p className="text-mocha">No saved designs yet.</p>
-                    <p className="text-sm text-mocha/70 mt-1">
-                      Create a design and hit Save to see it here.
-                    </p>
-                  </div>
-                ) : (
-                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-4">
-                    {savedDesigns.map((design) => (
-                      <div
-                        key={design.id}
-                        className="group relative bg-card rounded-xl border border-latte/20 overflow-hidden hover:shadow-hover transition cursor-pointer"
-                        onClick={() => handleLoadDesign(design)}
+                <div className="flex flex-wrap gap-1">
+                  {(
+                    [
+                      { key: "all", label: "All Vendors" },
+                      { key: "printful", label: "Printful" },
+                      { key: "printify", label: "Printify" },
+                      { key: "gelato", label: "Gelato" },
+                      { key: "slant3d", label: "Slant 3D" },
+                      { key: "craftcloud", label: "Craftcloud" },
+                      { key: "in_house_fab", label: "In-Store Fab" },
+                    ] as const
+                  ).map((prov) => (
+                    <button
+                      key={prov.key}
+                      type="button"
+                      onClick={() => setProviderFilter(prov.key)}
+                      className={`rounded-md px-2 py-1 text-[10px] font-medium transition ${
+                        providerFilter === prov.key
+                          ? "bg-espresso text-white"
+                          : "bg-muted/60 text-mocha hover:text-espresso"
+                      }`}
+                    >
+                      {prov.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="space-y-2">
+                  {filteredCatalog.map((prod) => {
+                    const active = prod.id === selectedProduct.id;
+                    return (
+                      <button
+                        key={prod.id}
+                        type="button"
+                        onClick={() => handleSelectProduct(prod)}
+                        className={`flex w-full items-center gap-3 rounded-xl border p-2.5 text-left transition ${
+                          active
+                            ? "border-forest bg-forest/10"
+                            : "border-latte/25 bg-background hover:border-forest/40"
+                        }`}
                       >
-                        {/* Thumbnail */}
-                        <div className="aspect-square bg-muted">
-                          {design.thumbnail_url ? (
-                            <img
-                              src={design.thumbnail_url}
-                              alt={design.name}
-                              className="w-full h-full object-cover"
-                            />
+                        <div className="h-14 w-14 shrink-0 rounded-lg bg-white border border-latte/20 flex items-center justify-center overflow-hidden">
+                          {prod.is3D ? (
+                            <Box className="h-7 w-7 text-forest" />
                           ) : (
-                            <div className="w-full h-full flex items-center justify-center text-mocha/40">
-                              <Package size={32} />
-                            </div>
+                            <img
+                              src={prod.imageUrl}
+                              alt={prod.name}
+                              className="h-full w-full object-contain p-1"
+                            />
                           )}
                         </div>
-
-                        {/* Source badge */}
-                        {design.source === "session" && (
-                          <div className="absolute top-2 left-2 bg-background/85 backdrop-blur px-2 py-0.5 rounded-full text-[10px] font-medium text-mocha border border-latte/30">
-                            This device
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-xs font-semibold text-espresso truncate">
+                              {prod.name}
+                            </span>
                           </div>
-                        )}
-
-                        {/* Info */}
-                        <div className="p-2.5">
-                          <div className="text-sm font-medium truncate">
-                            {design.name}
-                          </div>
-                          <div className="text-xs text-mocha truncate">
-                            {PRINTFUL_CATALOG.find(
-                              (p) => p.id === design.product_id || p.id === design.product_type
-                            )?.name || design.product_id || "Custom"}{" "}
-                            · {new Date(design.updated_at).toLocaleDateString()}
+                          <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10px]">
+                            <span className="rounded bg-forest/15 px-1.5 py-0.5 font-semibold text-forest">
+                              {prod.providerLabel}
+                            </span>
+                            {prod.is3D && (
+                              <span className="rounded bg-purple-100 px-1.5 py-0.5 font-semibold text-purple-800">
+                                3D
+                              </span>
+                            )}
+                            <span className="text-mocha">
+                              {prod.surfaces.length} zone{prod.surfaces.length > 1 ? "s" : ""} ·{" "}
+                              {prod.leadTimeDays.min}–{prod.leadTimeDays.max}d
+                            </span>
                           </div>
                         </div>
+                      </button>
+                    );
+                  })}
+                </div>
 
-                        {/* Delete button (visible on hover) */}
-                        <button
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleDeleteDesign(design.id);
-                          }}
-                          className="absolute top-2 right-2 p-1.5 rounded-lg bg-background/80 opacity-0 group-hover:opacity-100 transition hover:bg-destructive/10 hover:text-destructive"
-                          aria-label="Delete design"
+                {/* Variant Picker for Active 2D Product */}
+                {!selectedProduct.is3D && selectedProduct.variants.length > 0 && (
+                  <div className="border-t border-latte/20 pt-3 space-y-2">
+                    <p className="text-xs font-semibold text-espresso">
+                      Size & Color — <span className="text-forest">{selectedVariant?.name}</span>
+                    </p>
+                    <div className="grid grid-cols-2 gap-1.5 max-h-48 overflow-y-auto pr-1">
+                      {selectedProduct.variants.slice(0, 24).map((v) => {
+                        const active = selectedVariant?.id === v.id;
+                        return (
+                          <button
+                            key={v.id}
+                            type="button"
+                            onClick={() => setSelectedVariant(v)}
+                            className={`flex items-center gap-2 rounded-lg border px-2 py-1.5 text-left text-[11px] transition ${
+                              active
+                                ? "border-forest bg-forest/10 font-semibold text-espresso"
+                                : "border-latte/25 bg-background text-mocha hover:border-forest/40"
+                            }`}
+                          >
+                            <span
+                              className="h-3.5 w-3.5 rounded-full border border-black/20 shrink-0"
+                              style={{ backgroundColor: v.colorHex }}
+                            />
+                            <span className="truncate">{v.name}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </>
+            )}
+
+            {/* TAB 2: STICKERS, KYNDA LOGOS & COMMUNITY/SEASONAL INSPIRATION */}
+            {activeTab === "stickers" && (
+              <div className="space-y-4">
+                <div>
+                  <h3 className="text-xs font-semibold uppercase tracking-wider text-mocha mb-2">
+                    Kynda Official Logos (1-Click Sticker)
+                  </h3>
+                  <div className="grid grid-cols-2 gap-2">
+                    {[
+                      { name: "Kynda Emblem Black", url: KYND_LOGO.url, bg: "bg-white" },
+                      {
+                        name: "Kynda Emblem Cream",
+                        url: "/images/logos/kynda-logo-cream.png",
+                        bg: "bg-[#061B0E]",
+                      },
+                    ].map((logo) => (
+                      <button
+                        key={logo.name}
+                        type="button"
+                        onClick={() => handleDropSticker(logo.url, logo.name)}
+                        className={`flex flex-col items-center gap-1.5 rounded-xl border border-latte/30 p-3 hover:border-forest transition ${logo.bg}`}
+                      >
+                        <img src={logo.url} alt={logo.name} className="h-14 w-14 object-contain" />
+                        <span
+                          className={`text-[11px] font-medium ${
+                            logo.bg === "bg-white" ? "text-espresso" : "text-sand"
+                          }`}
                         >
-                          <Trash2 size={14} />
-                        </button>
-                      </div>
+                          {logo.name}
+                        </span>
+                      </button>
                     ))}
+                  </div>
+                </div>
+
+                {/* Curated / Community / Seasonal Designs from Admin */}
+                {curatedDesigns.length > 0 && (
+                  <div>
+                    <h3 className="text-xs font-semibold uppercase tracking-wider text-mocha mb-2">
+                      Community & Seasonal Specials
+                    </h3>
+                    <div className="grid grid-cols-2 gap-2">
+                      {curatedDesigns.map((d) => (
+                        <button
+                          key={d.id}
+                          type="button"
+                          onClick={() => handleDropSticker(d.image_url, d.name)}
+                          className="group relative rounded-xl border border-latte/25 bg-background p-2 text-left hover:border-forest transition"
+                        >
+                          <img
+                            src={d.image_url}
+                            alt={d.name}
+                            className="h-24 w-full rounded-lg object-contain bg-white p-1"
+                          />
+                          <p className="mt-1.5 text-[11px] font-medium text-espresso truncate">
+                            {d.name}
+                          </p>
+                          {d.trending && (
+                            <span className="absolute top-2 right-2 rounded-full bg-amber-500 px-1.5 py-0.5 text-[9px] font-bold text-white">
+                              Trending
+                            </span>
+                          )}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Preset Starter Stickers */}
+                <div>
+                  <h3 className="text-xs font-semibold uppercase tracking-wider text-mocha mb-2">
+                    Kynda Starter Sticker Pack
+                  </h3>
+                  <div className="grid grid-cols-2 gap-2">
+                    {DEFAULT_DESIGNS.slice(0, 10).map((d) => (
+                      <button
+                        key={d.id}
+                        type="button"
+                        onClick={() => handleDropSticker(d.imageUrl, d.name)}
+                        className="rounded-xl border border-latte/25 bg-background p-2 text-left hover:border-forest transition"
+                      >
+                        <img
+                          src={d.imageUrl}
+                          alt={d.name}
+                          className="h-20 w-full rounded-lg object-contain bg-white p-1"
+                        />
+                        <p className="mt-1 text-[11px] font-medium text-espresso truncate">
+                          {d.name}
+                        </p>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* TAB 3: AI STICKER & TRENDING ART GENERATOR */}
+            {activeTab === "generate" && (
+              <div className="space-y-4">
+                <div>
+                  <p className="text-xs font-semibold text-espresso mb-2">
+                    Inspiration Packs (Seasonal, Memes, Hill Country, Trending)
+                  </p>
+                  <div className="flex flex-wrap gap-1.5 mb-2">
+                    {(["kynda-brand", "local", "seasonal", "memes", "trending", "vintage"] as DesignTheme[]).map(
+                      (theme) => (
+                        <button
+                          key={theme}
+                          type="button"
+                          onClick={() => setIdeaTheme(theme)}
+                          className={`rounded-full px-2.5 py-1 text-[11px] font-semibold capitalize ${
+                            ideaTheme === theme
+                              ? "bg-forest text-white"
+                              : "bg-background border border-latte/30 text-mocha"
+                          }`}
+                        >
+                          {theme === "kynda-brand" ? "Kynda Brand" : theme}
+                        </button>
+                      )
+                    )}
+                  </div>
+                  <div className="space-y-1">
+                    {(
+                      DESIGN_RECOMMENDATIONS.find((r) => r.theme === ideaTheme)?.prompts ?? []
+                    ).map((ideaPrompt, idx) => (
+                      <button
+                        key={`${ideaTheme}-${idx}`}
+                        type="button"
+                        onClick={() => setPrompt(ideaPrompt)}
+                        className="w-full rounded-lg border border-latte/25 bg-background px-2.5 py-2 text-left text-xs hover:border-forest transition"
+                      >
+                        <span className="text-[11px] text-espresso line-clamp-2">
+                          {ideaPrompt}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <form onSubmit={handleGenerateAI} className="space-y-2.5">
+                  <textarea
+                    rows={3}
+                    value={prompt}
+                    onChange={(e) => setPrompt(e.target.value)}
+                    placeholder="Describe a sticker, coffee meme, Hill Country sunset, or emblem..."
+                    className="w-full rounded-xl border border-latte/40 bg-background p-3 text-xs text-espresso focus:border-forest focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={isGenerating || !prompt.trim()}
+                    className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-forest py-2.5 text-xs font-bold text-white hover:bg-forest/90 disabled:opacity-50 min-h-[44px]"
+                  >
+                    {isGenerating ? (
+                      <>
+                        <Loader2 className="h-4 w-4 animate-spin" /> Generating Artwork…
+                      </>
+                    ) : (
+                      <>
+                        <Sparkles className="h-4 w-4" /> Generate Print-Ready Art
+                      </>
+                    )}
+                  </button>
+                </form>
+
+                {genError && (
+                  <p className="rounded-lg bg-red-50 border border-red-200 p-2.5 text-xs text-red-700">
+                    {genError}
+                  </p>
+                )}
+
+                {generatedArt && (
+                  <div className="rounded-xl border border-forest/30 bg-background p-3 space-y-2">
+                    <img
+                      src={generatedArt.url}
+                      alt={generatedArt.prompt}
+                      className="w-full rounded-lg object-contain bg-white max-h-56"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => handleDropSticker(generatedArt.url, "AI Sticker")}
+                      className="w-full rounded-lg bg-forest py-2 text-xs font-semibold text-white hover:bg-forest/90"
+                    >
+                      Drop onto Product Canvas
+                    </button>
+                    <p className="text-[11px] text-mocha">
+                      Tip: Click the layer on the canvas and hit <strong>Remove Background</strong> or{" "}
+                      <strong>Make Die-Cut Sticker</strong> to clean edges cleanly!
+                    </p>
                   </div>
                 )}
               </div>
             )}
 
-            {activeTab === "generate" && (
-              <div className="space-y-6">
-                {/* Recommended packs — one-tap seed prompts (Epic 8) */}
-                <div>
-                  <label className="block text-xs font-medium text-mocha mb-2 uppercase tracking-wider">
-                    Idea Packs — tap a vibe, then a starter idea
-                  </label>
-                  <div className="flex gap-2 flex-wrap mb-3">
-                    {DESIGN_RECOMMENDATIONS.map((rec) => (
-                      <button
-                        key={rec.theme}
-                        onClick={() => setRecTheme(recTheme === rec.theme ? null : rec.theme)}
-                        className={`px-3 py-1.5 rounded-full text-xs font-medium border transition ${
-                          recTheme === rec.theme
-                            ? "bg-forest text-sand border-forest"
-                            : "border-latte/30 text-espresso hover:border-forest/50"
-                        }`}
-                        title={rec.description}
-                      >
-                        {rec.label}
-                      </button>
-                    ))}
-                  </div>
-                  {recTheme && (
-                    <div className="space-y-2 rounded-xl border border-latte/20 bg-card/50 p-3">
-                      {DESIGN_RECOMMENDATIONS.find((r) => r.theme === recTheme)?.prompts.map(
-                        (seed) => (
-                          <button
-                            key={seed}
-                            onClick={() => setPrompt(seed)}
-                            className="block w-full rounded-lg border border-latte/20 bg-background px-3 py-2 text-left text-sm text-espresso transition hover:border-forest/50"
-                          >
-                            {seed}
-                          </button>
-                        )
-                      )}
-                    </div>
-                  )}
-                </div>
-
-                <div>
-                  <label className="block text-xs font-medium text-mocha mb-2 uppercase tracking-wider">
-                    Describe Your Vision
-                  </label>
-                  <textarea
-                    value={prompt}
-                    onChange={(e) => setPrompt(e.target.value)}
-                    placeholder="A minimalist coffee cup with steam forming a heart shape..."
-                    className="w-full min-h-[120px] px-4 py-3 border border-latte/30 rounded-xl placeholder:text-mocha/50 text-espresso bg-background resize-none"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-medium text-mocha mb-2 uppercase tracking-wider">
-                    Style Inspiration
-                  </label>
-                  <div className="flex gap-2 flex-wrap">
-                    {[
-                      { id: "coffee-art", label: "☕ Coffee Art" },
-                      { id: "nature-texas", label: "🌿 Hill Country" },
-                      { id: "minimal", label: "⬜ Minimal" },
-                      { id: "vintage", label: "📻 Vintage" },
-                      { id: "abstract", label: "🎨 Abstract" },
-                      { id: "bold-typography", label: "✏️ Typography" },
-                    ].map((s) => (
-                      <button
-                        key={s.id}
-                        onClick={() => setStyle(style === s.id ? null : s.id)}
-                        className={`px-4 py-2 rounded-full text-sm border transition ${
-                          style === s.id
-                            ? "bg-forest text-sand border-forest"
-                            : "border-latte/30 hover:border-forest/50"
-                        }`}
-                      >
-                        {s.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
+            {/* TAB 4: SAVED STUDIO SESSIONS */}
+            {activeTab === "saved" && (
+              <div className="space-y-3">
                 <button
-                  onClick={generateDesign}
-                  disabled={isGenerating || !prompt.trim()}
-                  className="w-full py-4 rounded-xl bg-surface disabled:opacity-50 text-sand text-lg font-medium flex items-center justify-center gap-2 transition hover:bg-surface-800"
+                  type="button"
+                  onClick={handleSaveSession}
+                  className="w-full inline-flex items-center justify-center gap-2 rounded-xl border border-forest bg-forest/10 py-2.5 text-xs font-semibold text-forest hover:bg-forest hover:text-white transition min-h-[44px]"
                 >
-                  {isGenerating ? (
-                    <>
-                      <Wand2 size={20} className="animate-spin" />
-                      Creating your design...
-                    </>
-                  ) : (
-                    <>
-                      <Sparkles size={20} />
-                      Generate with AI
-                    </>
-                  )}
+                  <Save className="h-4 w-4" /> Save Current Design Snapshot
                 </button>
-
-                <div className="text-xs text-center text-mocha">
-                  {credits.free} free generations left this month
-                </div>
-
-                {generatedPreview && (
-                  <div className="rounded-xl overflow-hidden border border-latte/20">
-                    <img
-                      src={generatedPreview.url}
-                      alt="Generated design"
-                      className="w-full aspect-square object-cover"
-                    />
-                    <div className="p-3 bg-card text-center">
+                {savedDesigns.length === 0 ? (
+                  <p className="text-xs text-mocha text-center py-8">
+                    No saved studio snapshots yet.
+                  </p>
+                ) : (
+                  savedDesigns.map((d) => (
+                    <div
+                      key={d.id}
+                      className="flex items-center justify-between gap-2 rounded-xl border border-latte/25 bg-background p-2.5"
+                    >
                       <button
-                        onClick={() => setActiveTab("products")}
-                        className="text-sm text-forest font-medium"
+                        type="button"
+                        onClick={() => {
+                          const prod = catalog.find((p) => p.id === d.product_id);
+                          if (prod) {
+                            setSelectedProduct(prod);
+                            setSelectedVariant(
+                              prod.variants.find((v) => v.id === d.variant_id) ??
+                                prod.variants[0] ??
+                                null
+                            );
+                            setSurfaceLayers(d.surface_layers ?? {});
+                            if (d.customization_3d) setSpec3D(d.customization_3d);
+                          }
+                        }}
+                        className="text-left flex-1 min-w-0"
                       >
-                        ✓ Added to canvas — go customize it!
+                        <p className="text-xs font-semibold text-espresso truncate">{d.name}</p>
+                        <p className="text-[10px] text-mocha">
+                          {new Date(d.created_at).toLocaleDateString()}
+                        </p>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const next = savedDesigns.filter((x) => x.id !== d.id);
+                          setSavedDesigns(next);
+                          writeLocalDesigns(next);
+                        }}
+                        className="p-1.5 text-mocha hover:text-red-600"
+                        title="Delete snapshot"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
                       </button>
                     </div>
-                  </div>
+                  ))
                 )}
               </div>
             )}
           </div>
         </div>
 
-        {/* Right Panel: Canvas + Cart */}
-        <div className="order-1 lg:order-2">
-          <div className="sticky top-24 space-y-4">
-            <DesignCanvas
+        {/* CENTER STAGE (5 cols): 2D Sticker Canvas OR 3D Interactive Preview */}
+        <div className="xl:col-span-5">
+          {selectedProduct.is3D ? (
+            <Studio3DPreview
+              product={selectedProduct}
+              spec={spec3D}
+              onChange={setSpec3D}
+              logoPreviewUrl={logo3DUrl}
+            />
+          ) : (
+            <StickerStudioCanvas
               ref={canvasRef}
               product={selectedProduct}
               variant={selectedVariant}
-              view={view}
-              onViewChange={setView}
-              onSave={() => handleSaveDesign(false)}
-              onDesignChange={handleDesignChange}
-              initialDesignUrl={null}
+              activeSurface={activeSurface}
+              onSelectSurface={setActiveSurfaceId}
+              surfaceLayers={surfaceLayers}
+              onSurfaceLayersChange={setSurfaceLayers}
+              onPreflightChange={setPreflights}
             />
+          )}
+        </div>
 
-            {/* Save Button + Status */}
-            <div className="flex items-center justify-between bg-card rounded-xl p-3 border border-latte/20">
-              <div className="flex items-center gap-2 text-sm">
-                {saveStatus === "saved" && (
-                  <span className="flex items-center gap-1 text-green-600">
-                    <Check size={14} /> Saved to your profile
-                  </span>
-                )}
-                {saveStatus === "saved-local" && (
-                  <span className="flex items-center gap-1 text-green-600">
-                    <Check size={14} /> Saved on this device
-                    <span className="text-mocha/70 hidden sm:inline">
-                      — sign in to keep it on your profile
-                    </span>
-                  </span>
-                )}
-                {saveStatus === "unsaved" && (
-                  <span className="text-amber-600">Unsaved changes</span>
-                )}
-                {saveStatus === "saving" && (
-                  <span className="text-mocha">Saving...</span>
-                )}
-                {saveStatus === "error" && (
-                  <span className="text-red-500">Save failed</span>
-                )}
-                {saveStatus === "idle" && (
-                  <span className="text-mocha">No design yet</span>
-                )}
+        {/* RIGHT RAIL (3 cols): Live Point-of-Sale Quote & Profit Margin Validator */}
+        <div className="xl:col-span-3 space-y-4">
+          <div className="rounded-2xl border border-latte/30 bg-card p-4 space-y-4 shadow-soft">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-forest">
+                  {selectedProduct.providerLabel}
+                </p>
+                <h2 className="font-heading text-xl font-bold text-espresso leading-tight">
+                  {selectedProduct.name}
+                </h2>
+                <p className="text-xs text-mocha mt-0.5">
+                  {selectedProduct.is3D
+                    ? `${spec3D.colorName} · ${spec3D.material}`
+                    : selectedVariant?.name}
+                </p>
               </div>
-              <div className="flex items-center gap-2">
-                {currentDesignId && hasDesign && (
-                  <button
-                    onClick={() => handleSaveDesign(false, true)}
-                    disabled={isSaving}
-                    className="px-3 py-2 rounded-lg text-sm font-medium text-mocha hover:text-espresso hover:bg-card transition disabled:opacity-40"
-                    title="Save a separate copy instead of updating this design"
-                  >
-                    Save as New
-                  </button>
-                )}
-                <button
-                  onClick={() => handleSaveDesign(false)}
-                  disabled={!hasDesign || isSaving}
-                  className="flex items-center gap-1.5 px-4 py-2 rounded-lg text-sm font-medium bg-forest/10 text-forest hover:bg-forest/20 transition disabled:opacity-40 disabled:cursor-not-allowed"
-                >
-                  <Save size={14} />
-                  {isSaving ? "Saving..." : currentDesignId ? "Update Design" : "Save Design"}
-                </button>
-              </div>
-            </div>
-
-            {/* Cart / Order Section */}
-            <div className="bg-card rounded-xl p-4 border border-latte/20 space-y-4">
-              <div className="flex items-center justify-between">
-                <div>
-                  <div className="text-sm text-mocha">Total</div>
-                  <div className="text-3xl font-bold tabular-nums">
-                    {formatPrice(retailPrice)}
-                  </div>
-                </div>
-                <div className="text-right text-xs text-mocha space-y-0.5">
-                  <div>Made to order</div>
-                  <div>Ships in 5–8 business days</div>
-                  {selectedVariant?.size && <div>Size: {selectedVariant.size}</div>}
-                  {selectedVariant?.colorName && (
-                    <div>Color: {selectedVariant.colorName}</div>
-                  )}
-                </div>
-              </div>
-
               <button
-                onClick={handleAddToCart}
-                disabled={!hasDesign}
-                className="w-full py-4 rounded-xl bg-forest text-white font-medium text-lg flex items-center justify-center gap-2 transition hover:bg-forest-600 disabled:opacity-50 disabled:cursor-not-allowed"
+                type="button"
+                onClick={fetchLiveQuote}
+                disabled={quoting}
+                title="Re-verify live vendor price"
+                className="rounded-lg border border-latte/30 p-2 text-mocha hover:text-espresso"
               >
-                <ShoppingCart size={20} />
-                {hasDesign ? "Add to Cart" : "Add Something to Your Design First"}
+                <RefreshCw className={`h-4 w-4 ${quoting ? "animate-spin" : ""}`} />
               </button>
             </div>
 
-            {/* Info */}
-            <div className="flex items-start gap-2 text-xs text-mocha">
-              <Info size={14} className="shrink-0 mt-0.5" />
-              <p>
-                All custom merch is printed and shipped on demand. Designs are moderated for
-                appropriate content. Returns accepted for defects only.
+            {/* Customer All-In Price Hero */}
+            <div className="rounded-xl bg-background border border-latte/25 p-3.5">
+              <div className="flex items-baseline justify-between">
+                <span className="text-xs font-medium text-mocha">Customer All-In Price</span>
+                {liveQuote ? (
+                  <span className="font-heading text-3xl font-bold text-espresso tabular-nums">
+                    {formatPrice(liveQuote.totalRetailCents)}
+                  </span>
+                ) : (
+                  <span className="text-sm text-mocha">Calculating…</span>
+                )}
+              </div>
+              <div className="mt-1.5 flex items-center justify-between text-[11px]">
+                <span className="text-forest font-medium inline-flex items-center gap-1">
+                  <Truck className="h-3.5 w-3.5" />
+                  {localPickup && selectedProduct.supportsLocalPickup
+                    ? "In-Store Pickup ($0)"
+                    : "Verified shipping included"}
+                </span>
+                {liveQuote && (
+                  <span
+                    className={`rounded-full px-2 py-0.5 font-semibold ${
+                      liveQuote.quoteSource === "live_vendor_api"
+                        ? "bg-green-100 text-green-800"
+                        : liveQuote.quoteSource === "in_house_formula"
+                          ? "bg-blue-100 text-blue-800"
+                          : "bg-amber-100 text-amber-800"
+                    }`}
+                  >
+                    {liveQuote.quoteSource === "live_vendor_api"
+                      ? "Live API"
+                      : liveQuote.quoteSource === "in_house_formula"
+                        ? "In-Store Fab"
+                        : "Buffered Est."}
+                  </span>
+                )}
+              </div>
+            </div>
+
+            {/* Quantity + Destination ZIP Validator + Optional Pickup */}
+            <div className="grid grid-cols-2 gap-2.5">
+              <div>
+                <label className="block text-[11px] font-medium text-mocha mb-1">Quantity</label>
+                <input
+                  type="number"
+                  min={1}
+                  max={20}
+                  value={quantity}
+                  onChange={(e) =>
+                    setQuantity(Math.max(1, Math.min(20, parseInt(e.target.value || "1", 10))))
+                  }
+                  className="w-full rounded-lg border border-latte/40 bg-background px-2.5 py-2 text-sm text-espresso tabular-nums"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-mocha mb-1">
+                  Ship-To ZIP (Live Check)
+                </label>
+                <input
+                  type="text"
+                  maxLength={10}
+                  value={testZip}
+                  onChange={(e) => setTestZip(e.target.value)}
+                  placeholder="78657"
+                  className="w-full rounded-lg border border-latte/40 bg-background px-2.5 py-2 text-sm text-espresso tabular-nums"
+                />
+              </div>
+            </div>
+
+            {selectedProduct.supportsLocalPickup && (
+              <label className="flex items-center gap-2 rounded-lg border border-forest/30 bg-forest/5 px-3 py-2 text-xs text-espresso cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={localPickup}
+                  onChange={(e) => setLocalPickup(e.target.checked)}
+                  className="accent-forest"
+                />
+                <Store className="h-4 w-4 text-forest shrink-0" />
+                <span>In-Store Pickup at 4909 RM 2147 ($0 freight)</span>
+              </label>
+            )}
+
+            {/* Owner Profit & Margin Guarantee Inspector */}
+            {liveQuote && (
+              <div className="rounded-xl border border-forest/30 bg-forest/5 p-3 space-y-2">
+                <button
+                  type="button"
+                  onClick={() => setShowProfitBreakdown((s) => !s)}
+                  className="flex w-full items-center justify-between text-xs font-bold text-forest"
+                >
+                  <span className="inline-flex items-center gap-1.5">
+                    <ShieldCheck className="h-4 w-4" />
+                    Profit Lock: {formatPrice(liveQuote.kyndaNetProfitCents)} (
+                    {(liveQuote.realizedMarginPct * 100).toFixed(1)}%)
+                  </span>
+                  <span className="text-[10px] underline">
+                    {showProfitBreakdown ? "Hide" : "Details"}
+                  </span>
+                </button>
+
+                {showProfitBreakdown && (
+                  <div className="space-y-1 border-t border-forest/15 pt-2 text-[11px] text-espresso/85">
+                    {liveQuote.breakdown.map((line, i) => (
+                      <div key={i} className="leading-snug">
+                        • {line}
+                      </div>
+                    ))}
+                    {liveQuote.warnings.length > 0 && (
+                      <div className="mt-2 space-y-1 border-t border-amber-300/40 pt-2 text-[10px] text-amber-800">
+                        {liveQuote.warnings.map((w, idx) => (
+                          <div key={idx} className="flex items-start gap-1">
+                            <AlertTriangle className="h-3 w-3 shrink-0 mt-0.5" />
+                            <span>{w}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {quoteError && (
+              <p className="rounded-lg bg-red-50 border border-red-200 p-2 text-xs text-red-700">
+                {quoteError}
+              </p>
+            )}
+
+            {/* Primary Add to Cart CTA */}
+            <button
+              type="button"
+              onClick={handleAddToCart}
+              disabled={addingToCart || quoting || !liveQuote}
+              className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-forest py-3.5 text-sm font-bold text-white shadow-soft hover:bg-forest/90 disabled:opacity-50 transition min-h-[48px]"
+            >
+              {addingToCart ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" /> Exporting Printfile & Adding…
+                </>
+              ) : (
+                <>
+                  <ShoppingCart className="h-4 w-4" /> Add Custom Order ·{" "}
+                  {liveQuote ? formatPrice(liveQuote.totalRetailCents) : "…"}
+                </>
+              )}
+            </button>
+
+            {cartFeedback && (
+              <div className="rounded-xl border border-forest/30 bg-forest/10 p-3 text-xs text-espresso space-y-2">
+                <p className="flex items-center gap-1.5 font-medium text-forest">
+                  <Check className="h-4 w-4 shrink-0" /> {cartFeedback}
+                </p>
+                <Link
+                  href="/shop/merch/checkout"
+                  className="inline-flex items-center gap-1 text-xs font-bold text-forest underline"
+                >
+                  Proceed to Verified Merch Checkout →
+                </Link>
+              </div>
+            )}
+
+            <div className="border-t border-latte/20 pt-3 text-[11px] text-mocha space-y-1">
+              <div className="flex items-center justify-between">
+                <span className="inline-flex items-center gap-1">
+                  <Layers className="h-3.5 w-3.5" /> Active Design Layers
+                </span>
+                <span className="font-semibold text-espresso">
+                  {selectedProduct.is3D ? "3D Parametric" : `${totalLayerCount} layer(s)`}
+                </span>
+              </div>
+              <p className="text-[10px] text-mocha/80">
+                Point-of-sale re-verification runs automatically at checkout so vendor pricing shifts
+                or extra placements never erode Kynda&apos;s profit margin.
               </p>
             </div>
           </div>

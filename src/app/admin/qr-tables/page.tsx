@@ -48,6 +48,7 @@ function tableUrl(t: TableEntry) {
 
 export default function AdminQrTablesPage() {
   const [tables, setTables] = useState<TableEntry[]>([]);
+  const [storageMode, setStorageMode] = useState<"database" | "local_fallback">("database");
   const [mounted, setMounted] = useState(false);
 
   // New table form
@@ -60,13 +61,39 @@ export default function AdminQrTablesPage() {
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const printRef = useRef<HTMLDivElement>(null);
 
-  // Load from localStorage on mount
+  // Load from Supabase API first (with localStorage fallback if migration 059 not applied yet)
   useEffect(() => {
-    setTables(loadTables());
-    setMounted(true);
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch("/api/admin/qr-tables", { cache: "no-store" });
+        if (res.ok) {
+          const data = await res.json();
+          if (!cancelled) {
+            if (data.storage_mode === "database") {
+              setStorageMode("database");
+              setTables(data.tables ?? []);
+              saveTables(data.tables ?? []);
+              setMounted(true);
+              return;
+            }
+          }
+        }
+      } catch {
+        // fall through to localStorage
+      }
+      if (!cancelled) {
+        setStorageMode("local_fallback");
+        setTables(loadTables());
+        setMounted(true);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
-  // Persist on change
+  // Persist locally as offline mirror on change
   useEffect(() => {
     if (mounted) saveTables(tables);
   }, [tables, mounted]);
@@ -95,24 +122,53 @@ export default function AdminQrTablesPage() {
     return () => { cancelled = true; };
   }, [tables, mounted]);
 
-  function addTable() {
+  async function addTable() {
     const num = newNumber.trim();
     if (!num) return;
     // Prevent duplicates
     if (tables.some((t) => t.number === num)) return;
-    const entry: TableEntry = {
-      id: crypto.randomUUID(),
+
+    const payload = {
       number: num,
       label: newLabel.trim() || `Table ${num}`,
       location: newLocation.trim() || "Main Floor",
+    };
+
+    if (storageMode === "database") {
+      try {
+        const res = await fetch("/api/admin/qr-tables", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        if (res.ok) {
+          const data = await res.json();
+          if (data.table) {
+            setTables((prev) => [...prev, data.table]);
+            setNewNumber("");
+            setNewLabel("");
+            return;
+          }
+        }
+      } catch {
+        // fall through to local state
+      }
+    }
+
+    const entry: TableEntry = {
+      id: crypto.randomUUID(),
+      ...payload,
     };
     setTables((prev) => [...prev, entry]);
     setNewNumber("");
     setNewLabel("");
   }
 
-  function removeTable(id: string) {
+  async function removeTable(id: string) {
     setTables((prev) => prev.filter((t) => t.id !== id));
+    if (storageMode === "database") {
+      fetch(`/api/admin/qr-tables?id=${encodeURIComponent(id)}`, { method: "DELETE" }).catch(() => {});
+    }
   }
 
   function downloadQr(table: TableEntry) {

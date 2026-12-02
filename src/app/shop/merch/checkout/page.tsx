@@ -21,11 +21,17 @@ interface CartMerchItem {
     images?: string[];
     design_data?: {
       product_id?: string;
+      provider?: string;
+      variant_id?: string | number;
       printful_product_id?: number;
       printful_variant_id?: number;
       variant_size?: string;
       variant_color?: string;
       layers?: unknown[];
+      placements?: unknown[];
+      customization_3d?: Record<string, unknown> | null;
+      quote_token?: string;
+      local_pickup?: boolean;
       view?: string;
     };
   };
@@ -58,7 +64,8 @@ export default function MerchCheckoutPage() {
     (sum, i) => sum + i.product.price_cents * i.quantity,
     0
   );
-  const shippingCents = subtotalCents >= 5000 ? 0 : 599;
+  // Verified custom dropship quotes fold live vendor shipping into the all-in item price
+  const shippingCents = 0;
   const totalCents = subtotalCents + shippingCents;
 
   if (merchItems.length === 0) {
@@ -90,6 +97,8 @@ export default function MerchCheckoutPage() {
         body: JSON.stringify({
           items: merchItems.map((i) => ({
             product_id: i.product.design_data?.product_id || i.product.id,
+            provider: i.product.design_data?.provider,
+            variant_id: i.product.design_data?.variant_id ?? i.product.design_data?.printful_variant_id,
             printful_product_id: i.product.design_data?.printful_product_id || 0,
             printful_variant_id: i.product.design_data?.printful_variant_id || 0,
             name: i.product.name,
@@ -98,6 +107,10 @@ export default function MerchCheckoutPage() {
             size: i.product.design_data?.variant_size,
             color: i.product.design_data?.variant_color,
             layers: i.product.design_data?.layers,
+            placements: i.product.design_data?.placements,
+            customization_3d: i.product.design_data?.customization_3d,
+            quote_token: i.product.design_data?.quote_token,
+            local_pickup: i.product.design_data?.local_pickup,
             view: i.product.design_data?.view,
             design_data: i.product.design_data,
           })),
@@ -191,8 +204,8 @@ export default function MerchCheckoutPage() {
           </div>
           <div className="flex justify-between text-sm">
             <span className="text-mocha">Shipping</span>
-            <span className="tabular-nums">
-              {shippingCents === 0 ? "Free" : formatPrice(shippingCents)}
+            <span className="tabular-nums text-forest font-medium">
+              Included in live quote
             </span>
           </div>
           <div className="flex justify-between font-semibold text-lg pt-2 border-t border-latte/20">

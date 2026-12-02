@@ -36,21 +36,34 @@ export default async function StaffChecklistPage() {
     error = e.message;
   }
 
-  // Fetch today's completions by this user
+  // Fetch today's completions by this user (including per-item timestamps if migrated)
   const todayISO = new Date().toISOString().split("T")[0];
-  let completedByType: Record<string, number[]> = {};
+  const completedByType: Record<string, number[]> = {};
+  const completedTsByType: Record<string, Record<string, string>> = {};
   try {
-    const { data } = await supabase
+    let { data, error: tsErr } = await supabase
       .from("checklist_completions")
-      .select("checklist_type, completed_items, completed_at")
+      .select("checklist_type, completed_items, completed_item_ts, completed_at")
       .eq("completed_by", user.id)
       .gte("completed_at", `${todayISO}T00:00:00`);
 
+    if (tsErr && tsErr.message?.includes("completed_item_ts")) {
+      const retry = await supabase
+        .from("checklist_completions")
+        .select("checklist_type, completed_items, completed_at")
+        .eq("completed_by", user.id)
+        .gte("completed_at", `${todayISO}T00:00:00`);
+      data = retry.data as any;
+    }
+
     if (data) {
-      for (const c of data) {
+      for (const c of data as any[]) {
         const items = Array.isArray(c.completed_items) ? c.completed_items : [];
         if (!completedByType[c.checklist_type] || items.length >= (completedByType[c.checklist_type]?.length ?? 0)) {
           completedByType[c.checklist_type] = items;
+          if (c.completed_item_ts && typeof c.completed_item_ts === "object") {
+            completedTsByType[c.checklist_type] = c.completed_item_ts;
+          }
         }
       }
     }
@@ -98,6 +111,7 @@ export default async function StaffChecklistPage() {
       <ChecklistClient
         checklists={checklists}
         completedByType={completedByType}
+        completedTsByType={completedTsByType}
         username={user.id}
         displayName={displayName}
       />

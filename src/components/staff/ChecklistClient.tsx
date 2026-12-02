@@ -35,6 +35,7 @@ export interface ChecklistData {
 interface ChecklistClientProps {
   checklists: ChecklistData[];
   completedByType: Record<string, number[]>;
+  completedTsByType?: Record<string, Record<string, string>>;
   username: string;
   displayName: string;
 }
@@ -48,6 +49,7 @@ const TYPE_META: Record<string, { label: string; icon: typeof Sun; color: string
 export function ChecklistClient({
   checklists: initialChecklists,
   completedByType: initialCompleted,
+  completedTsByType: initialItemTs = {},
   username,
   displayName,
 }: ChecklistClientProps) {
@@ -59,6 +61,7 @@ export function ChecklistClient({
     }
     return map;
   });
+  const [itemTsMap, setItemTsMap] = useState<Record<string, Record<string, string>>>(initialItemTs);
   const [saving, setSaving] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -114,6 +117,12 @@ export function ChecklistClient({
     const key = `${type}:${index}`;
     const isChecked = completedMap[type]?.has(index) ?? false;
 
+    const nowIso = new Date().toISOString();
+    const prevTypeTs = itemTsMap[type] ?? {};
+    const nextTypeTs: Record<string, string> = { ...prevTypeTs };
+    if (isChecked) delete nextTypeTs[String(index)];
+    else nextTypeTs[String(index)] = nowIso;
+
     // Optimistic update
     setCompletedMap((prev) => {
       const newMap = { ...prev };
@@ -123,6 +132,7 @@ export function ChecklistClient({
       newMap[type] = set;
       return newMap;
     });
+    setItemTsMap((prev) => ({ ...prev, [type]: nextTypeTs }));
 
     setSaving(key);
     setError(null);
@@ -146,6 +156,7 @@ export function ChecklistClient({
           checklist_type: type,
           checklist_id: clId,
           completed_items: completedIndices,
+          completed_item_ts: nextTypeTs,
         }),
       });
 
@@ -249,12 +260,20 @@ export function ChecklistClient({
                       ) : (
                         <Circle className={cn("h-5 w-5 shrink-0 mt-0.5", item.is_critical ? "text-amber-500" : "text-mocha/40")} />
                       )}
-                      <span className={cn("text-sm", isChecked ? "text-mocha line-through" : "text-espresso")}>
+                      <span className={cn("text-sm flex-1", isChecked ? "text-mocha line-through" : "text-espresso")}>
                         {item.text}
                         {item.is_critical && !isChecked && (
                           <span className="ml-2 rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold uppercase text-amber-700">Critical</span>
                         )}
                       </span>
+                      {isChecked && itemTsMap[type]?.[String(i)] && (
+                        <span className="shrink-0 text-[11px] text-forest/80 font-medium tabular-nums">
+                          {new Date(itemTsMap[type][String(i)]).toLocaleTimeString("en-US", {
+                            hour: "numeric",
+                            minute: "2-digit",
+                          })}
+                        </span>
+                      )}
                     </button>
                   );
                 })}

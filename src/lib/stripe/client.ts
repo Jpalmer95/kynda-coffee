@@ -22,5 +22,5 @@ export const STORE_CONFIG = {
   tax_rate: 0.0825, // Texas sales tax (Horseshoe Bay)
   free_shipping_threshold_cents: 5000, // Free shipping over $50
   flat_shipping_cents: 599, // $5.99 flat rate under threshold
-  loyalty_points_per_dollar: 10,
+  loyalty_points_per_dollar: 1, // 1 point per $1 spent (100 pts = $5)
 } as const;

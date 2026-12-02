@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireTier } from "@/lib/auth/team";
 import { listSocialPosts, getPlatforms } from "@/lib/marketing/social/publisher";
+import { supabaseAdmin } from "@/lib/supabase/admin";
 
 export async function GET(req: NextRequest) {
   try {
@@ -45,9 +46,32 @@ export async function GET(req: NextRequest) {
       });
     }
 
+    // Compute accurate per-status counts (fixes total-on-every-tab bug)
+    const statusCounts: Record<string, number> = {
+      all: 0,
+      draft: 0,
+      scheduled: 0,
+      published: 0,
+      failed: 0,
+    };
+    try {
+      let countQuery = supabaseAdmin().from("social_posts").select("status");
+      if (platform) countQuery = countQuery.eq("platform", platform);
+      const { data: rows } = await countQuery;
+      for (const r of rows ?? []) {
+        statusCounts.all += 1;
+        if (r.status in statusCounts) {
+          statusCounts[r.status] += 1;
+        }
+      }
+    } catch {
+      statusCounts.all = postsResult.total;
+    }
+
     return NextResponse.json({
       posts: postsResult.posts,
       total: postsResult.total,
+      status_counts: statusCounts,
       platforms: getPlatforms(),
     });
   } catch (error) {

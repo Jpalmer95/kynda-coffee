@@ -285,30 +285,75 @@ async function handleCheckoutCompleted(session: Stripe.Checkout.Session) {
   const loyaltyPointsRedeemed = parseInt(metadata.loyalty_points_redeemed ?? "0", 10);
   const loyaltyValueCents = parseInt(metadata.loyalty_value_cents ?? "0", 10);
 
-  // ── Printful merch order confirmation ──
-  // If this checkout came from the merch checkout flow, confirm the draft
-  // Printful order now that payment has succeeded.
-  let printfulDraftId = metadata.printful_draft_id;
-
-  // Wallet-first flow: no draft was created before checkout (we let Stripe
-  // collect the shipping address). Create the Printful order NOW from the
-  // Stripe-verified address + the compact variant list in metadata.
-  if (!printfulDraftId && metadata.printful_items && process.env.PRINTFUL_API_KEY) {
+  // ── Multi-Vendor Custom Dropship & Printful Fulfillment ──
+  // Authoritative path: load `custom_fulfillment_items` (including uploaded 300-DPI
+  // printfile URLs & 3D specs) from `orders.fulfillment_metadata` and dispatch each
+  // item to its vendor adapter (Printful / Printify / Gelato / Slant 3D / Craftcloud /
+  // In-House Fab) using the Stripe-verified shipping address.
+  let handledByMultiVendor = false;
+  if (metadata.source === "merch-checkout" || metadata.order_type === "custom_dropship_merch") {
     try {
+      const db = supabaseAdmin();
+      const orderLookup = metadata.kynda_order_id
+        ? db
+            .from("orders")
+            .select("id, order_number, fulfillment_metadata")
+            .eq("id", metadata.kynda_order_id)
+            .maybeSingle()
+        : db
+            .from("orders")
+            .select("id, order_number, fulfillment_metadata")
+            .eq("stripe_checkout_session_id", session.id)
+            .maybeSingle();
+
+      const { data: customOrder } = await orderLookup;
+      const fm = ((customOrder?.fulfillment_metadata as Record<string, unknown>) || {}) as Record<
+        string,
+        any
+      >;
+      const customItems = Array.isArray(fm.custom_fulfillment_items)
+        ? fm.custom_fulfillment_items
+        : [];
+
       const shipping = (session as any).shipping_details || (session as any).shipping;
       const addr = shipping?.address;
-      if (addr?.line1 && addr?.city && addr?.postal_code) {
-        const compact: Array<{ v: number; q: number; p: number }> = JSON.parse(
-          metadata.printful_items
+
+      if (customOrder && customItems.length > 0 && addr?.line1 && addr?.city && addr?.postal_code) {
+        const { findDropshipProduct, getDropshipAdapter } = await import(
+          "@/lib/dropship/providers"
         );
-        const pfRes = await fetch("https://api.printful.com/orders", {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${process.env.PRINTFUL_API_KEY}`,
-          },
-          body: JSON.stringify({
-            confirm: false,
+        const submissions: Array<Record<string, unknown>> = [];
+        let firstPrintfulId: string | null = null;
+
+        for (let idx = 0; idx < customItems.length; idx++) {
+          const ci = customItems[idx];
+          const product = findDropshipProduct(ci.product_id);
+          if (!product) {
+            submissions.push({
+              product_id: ci.product_id,
+              provider: ci.provider,
+              status: "failed",
+              error: "Catalog product not found",
+            });
+            continue;
+          }
+          const variant =
+            product.variants.find(
+              (v) =>
+                v.id === ci.variant_id ||
+                String(v.vendorVariantId) === String(ci.vendor_variant_id)
+            ) ?? product.variants[0];
+
+          const adapter = getDropshipAdapter(product.provider);
+          const result = await adapter.submitOrder({
+            externalOrderId: `${customOrder.order_number || customOrder.id}-${idx + 1}`,
+            product,
+            variant: variant ?? null,
+            quantity: Number(ci.quantity) || 1,
+            retailPriceCents: Number(ci.unit_retail_cents) || 0,
+            placements: Array.isArray(ci.placements) ? ci.placements : [],
+            customization3D: ci.customization_3d ?? null,
+            confirm: true,
             recipient: {
               name: shipping.name || details?.name || email.split("@")[0],
               email,
@@ -320,44 +365,74 @@ async function handleCheckoutCompleted(session: Stripe.Checkout.Session) {
               zip: addr.postal_code,
               country_code: addr.country || "US",
             },
-            items: compact
-              .filter((i) => i.v > 0)
-              .map((i) => ({
-                variant_id: i.v,
-                quantity: i.q,
-                retail_price: (i.p / 100).toFixed(2),
-              })),
-          }),
-        });
-        if (pfRes.ok) {
-          const pfData = await pfRes.json();
-          if (pfData.result?.id) {
-            printfulDraftId = String(pfData.result.id);
-            console.log(`[Stripe Webhook] Created post-payment Printful order ${printfulDraftId}`);
+          });
+
+          if (product.provider === "printful" && result.vendorOrderId && !firstPrintfulId) {
+            firstPrintfulId = result.vendorOrderId;
           }
-        } else {
-          console.error("[Stripe Webhook] Post-payment Printful create failed:", await pfRes.text());
+          submissions.push({
+            product_id: product.id,
+            provider: result.provider,
+            vendor_order_id: result.vendorOrderId,
+            status: result.status,
+            error: result.error ?? null,
+            submitted_at: new Date().toISOString(),
+          });
         }
-      } else {
-        console.error("[Stripe Webhook] Wallet-first merch order missing Stripe shipping address; cannot create Printful order.");
+
+        await db
+          .from("orders")
+          .update({
+            status: "processing",
+            payment_status: "paid",
+            paid_at: new Date().toISOString(),
+            ...(firstPrintfulId ? { printful_order_id: firstPrintfulId } : {}),
+            shipping_address: {
+              name: shipping.name || details?.name || null,
+              ...addr,
+            },
+            fulfillment_metadata: {
+              ...fm,
+              vendor_submissions: submissions,
+              confirmed_at: new Date().toISOString(),
+            },
+            updated_at: new Date().toISOString(),
+          })
+          .eq("id", customOrder.id);
+
+        handledByMultiVendor = true;
+        console.log(
+          `[Stripe Webhook] Dispatched ${submissions.length} multi-vendor custom item(s) for order ${customOrder.order_number}`
+        );
+
+        try {
+          const { sendEmail: sendMerchEmail } = await import("@/lib/email/service");
+          await sendMerchEmail({
+            to: email,
+            subject: "Your Kynda custom order is confirmed! 🎨",
+            template: "order-confirmation",
+            data: {
+              customer_name: details?.name || email.split("@")[0],
+              order_type: "merch",
+              printful_order_id: firstPrintfulId || customOrder.order_number,
+            },
+          });
+        } catch (emailErr) {
+          console.warn("[Stripe Webhook] Custom order confirmation email failed:", emailErr);
+        }
       }
-    } catch (createErr: any) {
-      console.error("[Stripe Webhook] Post-payment Printful create error:", createErr?.message);
+    } catch (mvErr) {
+      console.error("[Stripe Webhook] Multi-vendor custom dispatch error:", mvErr);
     }
   }
+
+  // Legacy Printful draft confirmation fallback (only if not handled above)
+  const printfulDraftId = handledByMultiVendor ? "" : metadata.printful_draft_id;
 
   if (printfulDraftId) {
     try {
       const { confirmOrder, updateOrderRecipient } = await import("@/lib/printful/client");
 
-      // ── Reconcile shipping address with what Stripe actually verified ──
-      // The Printful draft was created from the address typed into our own
-      // checkout form. With wallet payments (Apple Pay / Google Pay / Link)
-      // Stripe collects the address from the customer's wallet, which can
-      // differ. session.shipping_details is the authoritative, customer-
-      // confirmed address — push it to Printful BEFORE confirming so we never
-      // ship to a stale/wrong address. Non-fatal: if the patch fails we still
-      // confirm against the original draft address rather than block fulfillment.
       const shipping = (session as any).shipping_details || (session as any).shipping;
       const addr = shipping?.address;
       if (addr?.line1 && addr?.city && addr?.postal_code) {
@@ -373,35 +448,32 @@ async function handleCheckoutCompleted(session: Stripe.Checkout.Session) {
             email,
             phone: details?.phone || undefined,
           } as any);
-          console.log(`[Stripe Webhook] Synced Stripe-verified shipping address to Printful order ${printfulDraftId}`);
         } catch (addrErr: any) {
           console.error(`[Stripe Webhook] Failed to sync shipping address to Printful ${printfulDraftId}:`, addrErr?.message);
         }
-      } else {
-        console.warn(`[Stripe Webhook] No Stripe shipping_details on session ${session.id}; confirming Printful order with original draft address.`);
       }
 
       await confirmOrder(Number(printfulDraftId));
-      console.log(`[Stripe Webhook] Confirmed Printful order ${printfulDraftId}`);
+      console.log(`[Stripe Webhook] Confirmed legacy Printful order ${printfulDraftId}`);
 
-      // Update order record if we have one
       const kyndaOrderId = metadata.kynda_order_id;
       if (kyndaOrderId) {
         const db = supabaseAdmin();
         const { data: existing } = await db
           .from("orders")
-          .select("metadata")
+          .select("fulfillment_metadata")
           .eq("id", kyndaOrderId)
           .maybeSingle();
         if (existing) {
           await db
             .from("orders")
             .update({
-              fulfillment_status: "processing",
+              status: "processing",
               payment_status: "paid",
               paid_at: new Date().toISOString(),
-              metadata: {
-                ...((existing.metadata as Record<string, unknown>) || {}),
+              printful_order_id: String(printfulDraftId),
+              fulfillment_metadata: {
+                ...((existing.fulfillment_metadata as Record<string, unknown>) || {}),
                 printful_order_id: Number(printfulDraftId),
                 confirmed_at: new Date().toISOString(),
               },
@@ -410,10 +482,9 @@ async function handleCheckoutCompleted(session: Stripe.Checkout.Session) {
         }
       }
 
-      // Send order confirmation email for merch orders
       try {
-        const { sendEmail } = await import("@/lib/email/service");
-        await sendEmail({
+        const { sendEmail: sendLegacyEmail } = await import("@/lib/email/service");
+        await sendLegacyEmail({
           to: email,
           subject: "Your Kynda merch order is confirmed! 🎨",
           template: "order-confirmation",
@@ -428,7 +499,6 @@ async function handleCheckoutCompleted(session: Stripe.Checkout.Session) {
       }
     } catch (pfErr: any) {
       console.error("[Stripe Webhook] Printful confirmation failed:", pfErr.message);
-      // Non-fatal — order is paid, we can confirm manually from admin
     }
   }
 

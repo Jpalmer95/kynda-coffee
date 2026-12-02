@@ -117,7 +117,8 @@ describe("cafe ordering pause is enforced on every surface", () => {
 
   it("passes the flag into client components as a prop (no browser env reads)", () => {
     const layout = read("src/app/layout.tsx");
-    expect(layout).toMatch(/<CartDrawer cafeOrderingEnabled=\{CAFE_ORDERING_ENABLED\} \/>/);
+    expect(layout).toMatch(/resolveCafeOrderingEnabled\(\)/);
+    expect(layout).toMatch(/<CartDrawer cafeOrderingEnabled=\{cafeOrderingEnabled\} \/>/);
 
     const drawer = read("src/components/cart/CartDrawer.tsx");
     expect(drawer).toContain("cafeOrderingEnabled");

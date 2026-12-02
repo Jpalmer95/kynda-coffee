@@ -177,11 +177,11 @@ const EXPERIENCE_CARDS = [
     description: "Heirloom ceramic mugs, soft tees, totes, and everyday café staples.",
   },
   {
-    href: "/studio",
-    icon: Palette,
-    label: "Made to Order",
-    title: "Custom Design Studio",
-    description: "Personalize your own mug, hoodie, or tote with Kynda artwork.",
+    href: "/gift-cards",
+    icon: Gift,
+    label: "Share the Craft",
+    title: "Kynda Gift Cards",
+    description: "Send an instant digital gift card for beans, drinks, and café merch.",
   },
   {
     href: "/menu",

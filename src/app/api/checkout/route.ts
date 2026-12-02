@@ -239,6 +239,30 @@ export async function POST(req: NextRequest) {
       verifiedLoyaltyValueCents = verifiedLoyaltyPoints * 5;
     }
 
+    // Load live store settings (falls back to STORE_CONFIG defaults if unset)
+    let freeShippingThreshold = STORE_CONFIG.free_shipping_threshold_cents as number;
+    let flatShippingCents = STORE_CONFIG.flat_shipping_cents as number;
+    let taxRate = STORE_CONFIG.tax_rate as number;
+    try {
+      const { data: settingsRow } = await supabaseAdmin()
+        .from("store_settings")
+        .select("settings_json")
+        .eq("id", 1)
+        .maybeSingle();
+      const sj = (settingsRow?.settings_json ?? {}) as Record<string, unknown>;
+      if (typeof sj.free_shipping_threshold_cents === "number" && sj.free_shipping_threshold_cents >= 0) {
+        freeShippingThreshold = sj.free_shipping_threshold_cents;
+      }
+      if (typeof sj.flat_shipping_cents === "number" && sj.flat_shipping_cents >= 0) {
+        flatShippingCents = sj.flat_shipping_cents;
+      }
+      if (typeof sj.tax_rate_percent === "number" && sj.tax_rate_percent >= 0 && sj.tax_rate_percent <= 25) {
+        taxRate = sj.tax_rate_percent / 100;
+      }
+    } catch {
+      // Fall back to STORE_CONFIG defaults
+    }
+
     // Money path: clamp discount + loyalty so the order can never go negative or
     // over-redeem (validated pure module — see src/lib/checkout/totals.ts).
     const totals = computeOrderTotals({
@@ -250,12 +274,14 @@ export async function POST(req: NextRequest) {
         .filter((l): l is { unitPriceCents: number; quantity: number } => l !== null),
       discountCents: verifiedDiscountCents,
       loyaltyValueCents: verifiedLoyaltyValueCents,
-      freeShippingThresholdCents: freeShippingFromPromo ? 1 : STORE_CONFIG.free_shipping_threshold_cents,
-      flatShippingCents: freeShippingFromPromo ? 0 : STORE_CONFIG.flat_shipping_cents,
+      freeShippingThresholdCents: freeShippingFromPromo ? 1 : freeShippingThreshold,
+      flatShippingCents: freeShippingFromPromo ? 0 : flatShippingCents,
     });
 
     const discount_cents = totals.appliedDiscountCents;
     const adjustedSubtotal = totals.discountedSubtotalCents;
+    const shippingCents = totals.shippingCents;
+    const taxCents = taxRate > 0 ? Math.round(adjustedSubtotal * taxRate) : 0;
 
     // Prepare line items — add discount and loyalty as negative line items
     const finalLineItems = [...lineItems];
@@ -286,6 +312,20 @@ export async function POST(req: NextRequest) {
             description: `${loyaltyPointsRedeemed} points redeemed`,
           },
           unit_amount: -loyaltyValueCents,
+        },
+        quantity: 1,
+      });
+    }
+
+    if (taxCents > 0) {
+      finalLineItems.push({
+        price_data: {
+          currency: STORE_CONFIG.currency,
+          product_data: {
+            name: `Sales Tax (${(taxRate * 100).toFixed(2)}%)`,
+            description: "Texas sales tax",
+          },
+          unit_amount: taxCents,
         },
         quantity: 1,
       });
@@ -334,11 +374,11 @@ export async function POST(req: NextRequest) {
           shipping_rate_data: {
             type: "fixed_amount",
             fixed_amount: {
-              amount: adjustedSubtotal >= STORE_CONFIG.free_shipping_threshold_cents ? 0 : STORE_CONFIG.flat_shipping_cents,
+              amount: shippingCents,
               currency: STORE_CONFIG.currency,
             },
             display_name:
-              adjustedSubtotal >= STORE_CONFIG.free_shipping_threshold_cents
+              shippingCents === 0
                 ? "Free Shipping"
                 : "Standard Shipping",
             delivery_estimate: {
@@ -377,8 +417,8 @@ export async function POST(req: NextRequest) {
         order_channel: "pickup",
         items: orderItems,
         subtotal_cents: subtotal,
-        tax_cents: 0,
-        shipping_cents: adjustedSubtotal >= STORE_CONFIG.free_shipping_threshold_cents ? 0 : STORE_CONFIG.flat_shipping_cents,
+        tax_cents: taxCents,
+        shipping_cents: shippingCents,
         total_cents: totalCents,
         payment_status: "unpaid",
         payment_preference: "online",

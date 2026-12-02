@@ -78,6 +78,7 @@ const OWNER_ONLY_ADMIN = [
   "/admin/insights",
   "/admin/analytics",
   "/admin/pricing",
+  "/admin/designs/studio",
 ];
 
 export function isOwnerOnlyAdminPath(pathname: string): boolean {
