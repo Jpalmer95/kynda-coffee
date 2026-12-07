@@ -46,21 +46,18 @@ export type GallerySlot = {
   label: string;
   file: string;
   alt: string;
+  /** Featured hero tile spans both columns and preserves its 3:2 framing. */
+  featured?: boolean;
 };
 
-/** The four renders shown on the page, in display order. */
+/** The renders shown on the page, in display order. */
 export const GALLERY_SLOTS: GallerySlot[] = [
   {
     id: "front-view",
-    label: "Front view",
+    label: "Updated exterior — coming soon",
     file: "/images/moving/01-front-view.jpg",
-    alt: "Rendering of the new Kynda Coffee shop, front view",
-  },
-  {
-    id: "front-view-alt",
-    label: "Front view — patio & drive-thru",
-    file: "/images/moving/02-front-view-alt.jpg",
-    alt: "Rendering of the new Kynda Coffee shop from the drive-thru lane",
+    alt: "Updated exterior rendering of the new dark-green Kynda Coffee shop with patio, wildflowers, and roadside sign",
+    featured: true,
   },
   {
     id: "lounge-view",

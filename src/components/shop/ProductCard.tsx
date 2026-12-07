@@ -67,8 +67,8 @@ export const ProductCard = memo(function ProductCard({ product, onQuickView }: P
               Sale
             </div>
           )}
-          {/* Out of stock badge */}
-          {product.track_inventory && (product.inventory_count ?? 0) <= 0 && (
+          {/* Out of stock badge — only when an explicit synced count is <= 0 */}
+          {product.track_inventory && typeof product.inventory_count === "number" && product.inventory_count <= 0 && (
             <div className="absolute inset-x-0 bottom-0 bg-surface/80 py-2 text-center text-xs font-medium text-white backdrop-blur-sm">
               Out of Stock
             </div>

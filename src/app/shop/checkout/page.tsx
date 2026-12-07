@@ -4,6 +4,7 @@ import { Suspense, useState, useEffect } from "react";
 import { useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { CheckCircle, Loader2, Package } from "lucide-react";
+import { useCartStore } from "@/hooks/useCart";
 
 interface SessionData {
   id: string;
@@ -27,6 +28,13 @@ function CheckoutContent() {
   const sessionId = searchParams.get("session_id");
   const [session, setSession] = useState<SessionData | null>(null);
   const [verifying, setVerifying] = useState(!!sessionId);
+  const clearCart = useCartStore((s) => s.clearCart);
+
+  useEffect(() => {
+    if (success === "true") {
+      clearCart();
+    }
+  }, [success, clearCart]);
 
   useEffect(() => {
     if (!sessionId) {

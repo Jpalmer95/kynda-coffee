@@ -4,10 +4,9 @@ Drop (or replace) the new-location renders here using these exact filenames. The
 /moving page checks for each file at build time and shows it automatically — no
 code change needed.
 
-    public/images/moving/01-front-view.jpg              → "Front view"
-    public/images/moving/02-front-view-alt.jpg          → "Front view — patio & drive-thru"
-    public/images/moving/03-lounge-view.jpg             → "Lounge"
-    public/images/moving/04-lounge-from-rear-bar.jpg    → "Lounge from the rear bar"
+    public/images/moving/01-front-view.jpg              → "Updated exterior — coming soon" (featured full-width 3:2)
+    public/images/moving/03-lounge-view.jpg             → "Lounge" (16:9)
+    public/images/moving/04-lounge-from-rear-bar.jpg    → "Lounge from the rear bar" (16:9)
 
 Notes
 

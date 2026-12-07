@@ -45,6 +45,32 @@ export default function ProductDetailPage() {
   const { add: addRecentlyViewed } = useRecentlyViewed();
   const favorite = product ? isFavorite(product.id) : false;
 
+  const allImages = product
+    ? product.images?.length
+      ? product.images
+      : ([getDefaultImage(product.category)].filter(Boolean) as string[])
+    : [];
+
+  // Touch swipe for image gallery — must live above all early returns to
+  // preserve React hook call order across loading -> loaded renders.
+  const touchStartX = useRef(0);
+  const handleGalleryTouchStart = useCallback((e: React.TouchEvent) => {
+    touchStartX.current = e.touches[0].clientX;
+  }, []);
+  const handleGalleryTouchEnd = useCallback(
+    (e: React.TouchEvent) => {
+      const diff = e.changedTouches[0].clientX - touchStartX.current;
+      if (Math.abs(diff) > 50) {
+        if (diff < 0 && selectedImage < allImages.length - 1) {
+          setSelectedImage((i) => i + 1);
+        } else if (diff > 0 && selectedImage > 0) {
+          setSelectedImage((i) => i - 1);
+        }
+      }
+    },
+    [selectedImage, allImages.length]
+  );
+
   useEffect(() => {
     const supabase = createClient();
     supabase.auth.getUser().then(({ data }) => {
@@ -149,27 +175,15 @@ export default function ProductDetailPage() {
 
   const isCoffee = product.category === "coffee-beans";
   const isSubscription = product.category === "subscription";
-  const isOutOfStock = product.track_inventory && (product.inventory_count ?? 0) <= 0;
-  const isLowStock = product.track_inventory && (product.inventory_count ?? 0) > 0 && (product.inventory_count ?? 0) < 20;
-  const allImages = product.images?.length
-    ? product.images
-    : [getDefaultImage(product.category)].filter(Boolean) as string[];
-
-  // Touch swipe for image gallery
-  const touchStartX = useRef(0);
-  const handleGalleryTouchStart = useCallback((e: React.TouchEvent) => {
-    touchStartX.current = e.touches[0].clientX;
-  }, []);
-  const handleGalleryTouchEnd = useCallback((e: React.TouchEvent) => {
-    const diff = e.changedTouches[0].clientX - touchStartX.current;
-    if (Math.abs(diff) > 50) {
-      if (diff < 0 && selectedImage < allImages.length - 1) {
-        setSelectedImage((i) => i + 1);
-      } else if (diff > 0 && selectedImage > 0) {
-        setSelectedImage((i) => i - 1);
-      }
-    }
-  }, [selectedImage, allImages.length]);
+  const isOutOfStock =
+    product.track_inventory &&
+    typeof product.inventory_count === "number" &&
+    product.inventory_count <= 0;
+  const isLowStock =
+    product.track_inventory &&
+    typeof product.inventory_count === "number" &&
+    product.inventory_count > 0 &&
+    product.inventory_count < 20;
 
   return (
     <>
@@ -438,7 +452,9 @@ export default function ProductDetailPage() {
                   {quantity}
                 </span>
                 <button
-                  onClick={() => setQuantity(quantity + 1)} className="flex h-11 w-11 min-h-[44px] min-w-[44px] items-center justify-center rounded-full border border-latte bg-card text-espresso"
+                  onClick={() => setQuantity(quantity + 1)}
+                  className="flex h-11 w-11 min-h-[44px] min-w-[44px] items-center justify-center rounded-full border border-latte bg-card text-espresso"
+                  aria-label="Increase quantity"
                 >
                   <Plus className="h-4 w-4" aria-hidden="true" />
                 </button>

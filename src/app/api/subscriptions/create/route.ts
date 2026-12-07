@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { stripe, STORE_CONFIG } from "@/lib/stripe/client";
 import { supabaseAdmin } from "@/lib/supabase/admin";
+import { getPosCatalog, mapPosCatalogItemToProduct } from "@/lib/pos/catalog";
 import { rateLimit, getClientIp } from "@/lib/rate-limit";
 import { sanitizeSameOriginUrl } from "@/lib/auth/security";
 import { z } from "zod";
@@ -8,13 +9,19 @@ import { z } from "zod";
 export const dynamic = "force-dynamic";
 
 const subscribeSchema = z.object({
-  product_id: z.string().uuid(),
+  product_id: z.string().min(1),
   email: z.string().email(),
   frequency: z.enum(["weekly", "biweekly", "monthly"]),
   grind: z.string().optional(),
   success_url: z.string().url(),
   cancel_url: z.string().url(),
 });
+
+const FREQUENCY_DISCOUNTS: Record<"weekly" | "biweekly" | "monthly", number> = {
+  weekly: 0.05,
+  biweekly: 0.08,
+  monthly: 0.1,
+};
 
 export async function POST(req: NextRequest) {
   try {
@@ -27,15 +34,40 @@ export async function POST(req: NextRequest) {
     const body = await req.json();
     const parsed = subscribeSchema.parse(body);
 
-    // Fetch product
-    const { data: product, error: productError } = await supabaseAdmin()
-      .from("products")
-      .select("*")
-      .eq("id", parsed.product_id)
-      .eq("is_active", true)
-      .single();
+    // Resolve product from either legacy `products` table (bare UUID) or POS catalog ("pos:<uuid>")
+    let product: { id: string; name: string; price_cents: number } | null = null;
+    if (!parsed.product_id.startsWith("pos:")) {
+      const { data: legacyProduct } = await supabaseAdmin()
+        .from("products")
+        .select("id, name, price_cents")
+        .eq("id", parsed.product_id)
+        .eq("is_active", true)
+        .maybeSingle();
+      if (legacyProduct) {
+        product = {
+          id: (legacyProduct as any).id,
+          name: (legacyProduct as any).name,
+          price_cents: (legacyProduct as any).price_cents,
+        };
+      }
+    }
 
-    if (productError || !product) {
+    if (!product) {
+      try {
+        const catalog = await getPosCatalog({ channel: "shop", includeModifiers: false, limit: 500 });
+        for (const item of catalog.items) {
+          const mapped = mapPosCatalogItemToProduct(item);
+          if (mapped.id === parsed.product_id) {
+            product = { id: mapped.id, name: mapped.name, price_cents: mapped.price_cents };
+            break;
+          }
+        }
+      } catch (posErr) {
+        console.error("Subscription: failed to load POS catalog", posErr);
+      }
+    }
+
+    if (!product || product.price_cents <= 0) {
       return NextResponse.json({ error: "Product not found" }, { status: 404 });
     }
 
@@ -67,8 +99,10 @@ export async function POST(req: NextRequest) {
     };
     const stripeInterval = intervalMap[parsed.frequency];
 
-    const priceCents = (product as any).price_cents ?? 0;
-    const productName = (product as any).name ?? "Coffee Club";
+    const basePriceCents = product.price_cents ?? 0;
+    const discountRate = FREQUENCY_DISCOUNTS[parsed.frequency] ?? 0;
+    const priceCents = Math.max(50, Math.round(basePriceCents * (1 - discountRate)));
+    const productName = product.name ?? "Coffee Club";
     const productDescription = `${parsed.frequency} subscription${parsed.grind ? ` · ${parsed.grind}` : ""}`;
 
     // Create Stripe price for subscription
@@ -92,6 +126,9 @@ export async function POST(req: NextRequest) {
     const session = await stripe().checkout.sessions.create({
       mode: "subscription",
       customer_email: parsed.email,
+      shipping_address_collection: {
+        allowed_countries: ["US"],
+      },
       line_items: [
         {
           price: stripePrice.id,

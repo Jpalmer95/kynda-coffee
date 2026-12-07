@@ -518,6 +518,39 @@ export function mapPosCatalogItemToProduct(item: PosCatalogItem): Product {
   const primaryVariation = item.variations[0];
   const baseSlug = slugify(item.name || item.providerItemId);
 
+  // Aggregate synced Square inventory across tracked variations so multi-size
+  // items (e.g. T-Shirts where Small is 0 but Medium/Large/XL are in stock)
+  // report true availability rather than leaving inventory_count undefined.
+  const trackedVariations = item.variations.filter((v) => v.trackInventory);
+  const syncedCounts = trackedVariations
+    .map((v) => v.raw?.kyndaInventory?.quantity_available)
+    .filter((q): q is number => typeof q === "number");
+  const inventoryCount =
+    trackedVariations.length > 0 && syncedCounts.length > 0
+      ? syncedCounts.reduce((sum, q) => sum + Math.max(0, q), 0)
+      : undefined;
+  const inventorySyncedAt =
+    trackedVariations
+      .map((v) => v.raw?.kyndaInventory?.synced_at)
+      .find((s): s is string => typeof s === "string" && s.length > 0) ?? undefined;
+
+  // Expose selectable variation names (e.g. shirt sizes, tote colors) when all
+  // variations share the same price so checkout pricing always matches.
+  const distinctPrices = new Set(item.variations.map((v) => v.priceCents));
+  const namedVariations = item.variations.filter(
+    (v) => v.name && v.name.toLowerCase() !== "regular"
+  );
+  let sizes: string[] | undefined;
+  if (namedVariations.length > 1 && distinctPrices.size === 1) {
+    const inStockVariations = namedVariations.filter((v) => {
+      if (!v.trackInventory) return true;
+      const qty = v.raw?.kyndaInventory?.quantity_available;
+      return typeof qty !== "number" || qty > 0;
+    });
+    const selectable = inStockVariations.length > 0 ? inStockVariations : namedVariations;
+    sizes = selectable.map((v) => v.name);
+  }
+
   return {
     id: `pos:${item.id}`,
     slug: `pos-${baseSlug}-${slugify(item.providerItemId)}`,
@@ -526,14 +559,15 @@ export function mapPosCatalogItemToProduct(item: PosCatalogItem): Product {
     category: categoryForPosItem(item),
     price_cents: item.priceCents,
     images: item.imageUrls,
+    sizes,
     source: "square",
     square_item_id: item.providerItemId,
     square_variation_id: primaryVariation?.providerVariationId,
     track_inventory: primaryVariation?.trackInventory ?? false,
-    inventory_synced_at: undefined,
+    inventory_synced_at: inventorySyncedAt,
     is_active: item.availableOnline ?? true,
     is_featured: item.isFeatured,
-    inventory_count: undefined,
+    inventory_count: inventoryCount,
     created_at: new Date(0).toISOString(),
     updated_at: new Date().toISOString(),
   };
@@ -546,8 +580,9 @@ export async function getPosCatalog(options: GetPosCatalogOptions = {}): Promise
   const limit = Math.min(Math.max(options.limit ?? 250, 1), 500);
 
   // Pull the full synced catalog first, then apply owner overrides, channel
-  // filters, sort order, and the API limit. Limiting at the DB query layer can
-  // drop all useful items when early alphabetical rows are hidden by overrides.
+  // filters, sort order, and the API limit. Limiting at the DB query layer
+  // drops shop/featured items when early alphabetical rows belong to another
+  // channel or are hidden by overrides.
   let itemQuery = supabaseAdmin()
     .from("pos_items")
     .select(
@@ -556,7 +591,7 @@ export async function getPosCatalog(options: GetPosCatalogOptions = {}): Promise
     .eq("is_active", true)
     .order("category_name", { ascending: true })
     .order("name", { ascending: true })
-    .limit(limit);
+    .limit(1000);
 
   if (options.category) {
     itemQuery = itemQuery.eq("category_name", options.category);

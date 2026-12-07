@@ -6,7 +6,7 @@ import { ChevronLeft, ChevronRight, ImageIcon, X } from "lucide-react";
 import type { ResolvedSlot } from "@/lib/moving/content";
 
 /**
- * The four new-location renders. Clicking a tile opens an accessible lightbox
+ * The new-location renders. Clicking a tile opens an accessible lightbox
  * (Esc to close, arrow keys to step through).
  */
 export function MovingGallery({ slots }: { slots: ResolvedSlot[] }) {
@@ -62,19 +62,30 @@ export function MovingGallery({ slots }: { slots: ResolvedSlot[] }) {
             type="button"
             onClick={() => setOpenIndex(index)}
             aria-label={`View ${slot.label} — ${slot.src ? "render" : "render coming soon"}`}
-            className="group relative block overflow-hidden rounded-3xl border border-latte/20 bg-card text-left transition-transform focus-visible:ring-2 focus-visible:ring-forest card-lift"
+            className={`group relative block overflow-hidden rounded-3xl border border-latte/20 bg-card text-left transition-transform focus-visible:ring-2 focus-visible:ring-forest card-lift ${
+              slot.featured ? "sm:col-span-2" : ""
+            }`}
           >
-            <div className="relative aspect-[16/9] w-full">
+            <div
+              className={`relative w-full ${
+                slot.featured ? "aspect-[3/2]" : "aspect-[16/9]"
+              }`}
+            >
               {slot.src ? (
                 <Image
                   src={slot.src}
                   alt={slot.alt}
                   fill
-                  sizes="(min-width: 640px) 50vw, 100vw"
+                  priority={slot.featured}
+                  sizes={
+                    slot.featured
+                      ? "(min-width: 1024px) 1024px, 100vw"
+                      : "(min-width: 640px) 50vw, 100vw"
+                  }
                   className="object-cover transition-transform duration-500 group-hover:scale-[1.02]"
                 />
               ) : (
-                <Placeholder label={slot.label} index={index} />
+                <Placeholder label={slot.label} index={index} total={slots.length} />
               )}
             </div>
             <p className="px-5 py-3 text-sm font-medium text-mocha">{slot.label}</p>
@@ -94,7 +105,11 @@ export function MovingGallery({ slots }: { slots: ResolvedSlot[] }) {
             className="relative w-full max-w-5xl overflow-hidden rounded-3xl bg-card shadow-xl"
             onClick={(event) => event.stopPropagation()}
           >
-            <div className="relative aspect-[16/9] w-full bg-surface-deep">
+            <div
+              className={`relative w-full bg-surface-deep ${
+                active.featured ? "aspect-[3/2]" : "aspect-[16/9]"
+              }`}
+            >
               {active.src ? (
                 <Image
                   src={active.src}
@@ -104,7 +119,7 @@ export function MovingGallery({ slots }: { slots: ResolvedSlot[] }) {
                   className="object-contain"
                 />
               ) : (
-                <Placeholder label={active.label} index={openIndex} large />
+                <Placeholder label={active.label} index={openIndex} total={slots.length} large />
               )}
             </div>
             <div className="flex items-center justify-between gap-4 px-5 py-3">
@@ -148,10 +163,12 @@ export function MovingGallery({ slots }: { slots: ResolvedSlot[] }) {
 function Placeholder({
   label,
   index,
+  total,
   large = false,
 }: {
   label: string;
   index: number;
+  total: number;
   large?: boolean;
 }) {
   return (
@@ -166,7 +183,9 @@ function Placeholder({
       <p className="text-xs uppercase tracking-wide text-sand/60">
         Render coming soon
       </p>
-      <p className="text-[11px] text-sand/45">Slot {index + 1} of 4</p>
+      <p className="text-[11px] text-sand/45">
+        Slot {index + 1} of {total}
+      </p>
     </div>
   );
 }

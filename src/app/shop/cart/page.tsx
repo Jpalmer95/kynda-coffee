@@ -140,8 +140,8 @@ export default function CartPage() {
             <Link href="/shop" className="btn-primary w-full sm:w-auto">
               Continue Shopping
             </Link>
-            <Link href="/menu" className="btn-secondary w-full sm:w-auto">
-              Order for Pickup
+            <Link href="/shop/merch" className="btn-secondary w-full sm:w-auto">
+              Shop Kynda Merch
             </Link>
           </div>
         </div>

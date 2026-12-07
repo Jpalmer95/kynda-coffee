@@ -22,11 +22,13 @@ export function QuickViewModal({ product, onClose }: QuickViewModalProps) {
   const { toast } = useToast();
   const trapRef = useFocusTrap(!!product);
   const [quantity, setQuantity] = useState(1);
+  const [selectedSize, setSelectedSize] = useState<string | null>(null);
 
-  // Reset quantity each time a new product is opened.
+  // Reset quantity & default size each time a new product is opened.
   useEffect(() => {
     setQuantity(1);
-  }, [product?.id]);
+    setSelectedSize(product?.sizes?.[0] ?? null);
+  }, [product?.id, product?.sizes]);
 
   const handleKeyDown = useCallback(
     (e: KeyboardEvent) => {
@@ -49,6 +51,10 @@ export function QuickViewModal({ product, onClose }: QuickViewModalProps) {
   if (!product) return null;
 
   const favorite = isFavorite(product.id);
+  const isOutOfStock =
+    product.track_inventory &&
+    typeof product.inventory_count === "number" &&
+    product.inventory_count <= 0;
 
   return (
     <div
@@ -93,6 +99,30 @@ export function QuickViewModal({ product, onClose }: QuickViewModalProps) {
 
             {/* Actions */}
             <div className="mt-auto pt-5 flex flex-col gap-3">
+              {/* Size selector (for multi-size merch) */}
+              {product.sizes && product.sizes.length > 0 && (
+                <div>
+                  <span className="mb-1.5 block text-xs font-medium text-espresso">Size / Option</span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {product.sizes.map((size) => (
+                      <button
+                        key={size}
+                        type="button"
+                        onClick={() => setSelectedSize(size)}
+                        className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
+                          selectedSize === size
+                            ? "border-surface bg-surface text-sand"
+                            : "border-latte bg-card text-mocha hover:border-surface"
+                        }`}
+                        aria-pressed={selectedSize === size}
+                      >
+                        {size}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               {/* Quantity stepper */}
               <div className="flex items-center justify-between">
                 <span className="text-sm font-medium text-espresso">Quantity</span>
@@ -118,17 +148,20 @@ export function QuickViewModal({ product, onClose }: QuickViewModalProps) {
 
               <button
                 onClick={() => {
-                  addItem(product, quantity);
+                  addItem(product, quantity, selectedSize ? { size: selectedSize } : undefined);
                   toast(
                     `Added ${quantity} × ${product.name} to cart`,
                     "cart"
                   );
                   onClose();
                 }}
-                className="btn-primary w-full"
+                disabled={isOutOfStock}
+                className={`btn-primary w-full ${isOutOfStock ? "opacity-50 cursor-not-allowed" : ""}`}
               >
                 <ShoppingBag className="mr-2 h-4 w-4" />
-                Add {quantity > 1 ? `${quantity} ` : ""}to Cart — {formatPrice(product.price_cents * quantity)}
+                {isOutOfStock
+                  ? "Out of Stock"
+                  : `Add ${quantity > 1 ? `${quantity} ` : ""}to Cart — ${formatPrice(product.price_cents * quantity)}`}
               </button>
               <div className="flex gap-2">
                 <button

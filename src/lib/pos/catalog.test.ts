@@ -298,4 +298,70 @@ describe("POS catalog formatting", () => {
     // No overrides applied — neither row has is_featured
     expect(items.every((item) => item.isFeatured === false)).toBe(true);
   });
+
+  it("aggregates synced Square inventory across variations and exposes in-stock sizes", () => {
+    const multiSizeRow: PosCatalogRow = {
+      ...rows[1],
+      id: "item-tee",
+      provider_item_id: "SQ_ITEM_TEE",
+      name: "Kynda T-Shirt",
+      variations: [
+        {
+          id: "var-s",
+          provider: "square",
+          provider_item_id: "SQ_ITEM_TEE",
+          provider_variation_id: "SQ_VAR_S",
+          name: "Small",
+          sku: null,
+          ordinal: 1,
+          price_cents: 2500,
+          currency: "USD",
+          pricing_type: "FIXED_PRICING",
+          track_inventory: true,
+          sellable: true,
+          stockable: true,
+          raw: { kyndaInventory: { quantity_available: -2, synced_at: "2026-11-22T08:00:00Z" } },
+        },
+        {
+          id: "var-m",
+          provider: "square",
+          provider_item_id: "SQ_ITEM_TEE",
+          provider_variation_id: "SQ_VAR_M",
+          name: "Medium",
+          sku: null,
+          ordinal: 2,
+          price_cents: 2500,
+          currency: "USD",
+          pricing_type: "FIXED_PRICING",
+          track_inventory: true,
+          sellable: true,
+          stockable: true,
+          raw: { kyndaInventory: { quantity_available: 12, synced_at: "2026-11-22T08:00:00Z" } },
+        },
+        {
+          id: "var-l",
+          provider: "square",
+          provider_item_id: "SQ_ITEM_TEE",
+          provider_variation_id: "SQ_VAR_L",
+          name: "Large",
+          sku: null,
+          ordinal: 3,
+          price_cents: 2500,
+          currency: "USD",
+          pricing_type: "FIXED_PRICING",
+          track_inventory: true,
+          sellable: true,
+          stockable: true,
+          raw: { kyndaInventory: { quantity_available: 9, synced_at: "2026-11-22T08:00:00Z" } },
+        },
+      ],
+    };
+
+    const [mappedItem] = mapPosCatalogRows([multiSizeRow], { channel: "shop", includeModifiers: false });
+    const product = mapPosCatalogItemToProduct(mappedItem);
+    expect(product.track_inventory).toBe(true);
+    expect(product.inventory_count).toBe(21);
+    expect(product.inventory_synced_at).toBe("2026-11-22T08:00:00Z");
+    expect(product.sizes).toEqual(["Medium", "Large"]);
+  });
 });

@@ -1,11 +1,13 @@
 "use client";
 
+import { useState } from "react";
 import { useParams } from "next/navigation";
 import Link from "next/link";
 import { ArrowLeft, Package } from "lucide-react";
 import { ProductCard } from "@/components/shop/ProductCard";
+import { QuickViewModal } from "@/components/shop/QuickViewModal";
 import { useProducts } from "@/hooks/useProducts";
-import type { ProductCategory } from "@/types";
+import type { Product, ProductCategory } from "@/types";
 
 const CATEGORY_NAMES: Record<string, string> = {
   "coffee-beans": "Coffee Beans",
@@ -38,6 +40,7 @@ const CATEGORY_DESCRIPTIONS: Record<string, string> = {
 export default function CategoryPage() {
   const params = useParams();
   const category = params.category as string;
+  const [quickViewProduct, setQuickViewProduct] = useState<Product | null>(null);
   const validCategory = Object.keys(CATEGORY_NAMES).includes(category)
     ? (category as ProductCategory)
     : null;
@@ -114,11 +117,12 @@ export default function CategoryPage() {
         ) : (
           <div className="grid gap-4 sm:gap-6 grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
             {products.map((product) => (
-              <ProductCard key={product.id} product={product} />
+              <ProductCard key={product.id} product={product} onQuickView={setQuickViewProduct} />
             ))}
           </div>
         )}
       </div>
+      <QuickViewModal product={quickViewProduct} onClose={() => setQuickViewProduct(null)} />
     </section>
   );
 }

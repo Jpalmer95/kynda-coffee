@@ -39,7 +39,10 @@ export async function GET(req: NextRequest) {
   if (includePos && source !== "online") {
     try {
       const channelLabel = source === "menu" ? "menu" : "shop";
-      const catalog = await getPosCatalog({ channel: channelLabel, includeModifiers: false, limit });
+      // Fetch the full channel catalog before applying category/featured filters
+      // and final response slicing so small limits (e.g. featured limit=4) don't
+      // truncate matching items before filtering.
+      const catalog = await getPosCatalog({ channel: channelLabel, includeModifiers: false, limit: 500 });
       // getPosCatalog already applies the canonical channel routing
       // (shouldIncludeItemForChannel) — for the Shop that means only
       // available_online goods that are shippable/retail/merch/gift_card, and

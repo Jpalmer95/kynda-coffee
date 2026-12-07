@@ -12,16 +12,18 @@ import {
  * Relocation page (/moving) content guards.
  *
  * The page publishes a real address and real render file paths, so these tests
- * lock the contract: four slots, files where the docs say they live, and
- * placeholder/image resolution that always agrees with what is on disk.
+ * lock the contract: featured exterior + interior slots, files where the docs
+ * say they live, and placeholder/image resolution that always agrees with what
+ * is on disk.
  */
 
 const ROOT = join(__dirname, "..", "..", "..");
 const PUBLIC_DIR = join(ROOT, "public");
 
 describe("moving page: render slots", () => {
-  it("defines exactly four slots", () => {
-    expect(GALLERY_SLOTS).toHaveLength(4);
+  it("defines the featured exterior and two interior lounge slots", () => {
+    expect(GALLERY_SLOTS).toHaveLength(3);
+    expect(GALLERY_SLOTS[0].featured).toBe(true);
   });
 
   it("uses unique ids and unique file paths", () => {
@@ -39,7 +41,7 @@ describe("moving page: render slots", () => {
     }
   });
 
-  it("ships all four render files on disk", () => {
+  it("ships all render files on disk", () => {
     for (const slot of GALLERY_SLOTS) {
       expect(
         existsSync(join(PUBLIC_DIR, slot.file.replace(/^\//, ""))),

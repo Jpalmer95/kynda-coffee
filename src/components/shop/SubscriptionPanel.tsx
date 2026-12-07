@@ -1,8 +1,9 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Repeat, Calendar, Loader2 } from "lucide-react";
 import { formatPrice } from "@/lib/utils";
+import { useToast } from "@/components/ui/Toast";
 
 interface SubscriptionPanelProps {
   productId: string;
@@ -26,14 +27,23 @@ export function SubscriptionPanel({
   email,
 }: SubscriptionPanelProps) {
   const [frequency, setFrequency] = useState("monthly");
+  const [subscriberEmail, setSubscriberEmail] = useState(email);
   const [loading, setLoading] = useState(false);
+  const { toast } = useToast();
+
+  useEffect(() => {
+    if (email && !subscriberEmail) {
+      setSubscriberEmail(email);
+    }
+  }, [email, subscriberEmail]);
 
   const selectedFreq = FREQUENCIES.find((f) => f.value === frequency)!;
   const discountedPriceCents = Math.round(priceCents * (1 - selectedFreq.discount));
 
   async function handleSubscribe() {
-    if (!email) {
-      alert("Please enter your email in the cart before subscribing.");
+    const cleanEmail = subscriberEmail.trim();
+    if (!cleanEmail || !cleanEmail.includes("@")) {
+      toast("Please enter a valid email address to subscribe.", "error");
       return;
     }
     setLoading(true);
@@ -43,7 +53,7 @@ export function SubscriptionPanel({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           product_id: productId,
-          email,
+          email: cleanEmail,
           frequency,
           grind: selectedGrind || undefined,
           success_url: `${window.location.origin}/account/subscriptions?success=true`,
@@ -54,10 +64,14 @@ export function SubscriptionPanel({
       if (data.url) {
         window.location.href = data.url;
       } else {
-        alert(data.error || "Failed to start subscription.");
+        const message =
+          typeof data.error === "string"
+            ? data.error
+            : "Failed to start subscription.";
+        toast(message, "error");
       }
     } catch {
-      alert("Failed to start subscription.");
+      toast("Failed to start subscription. Please try again.", "error");
     } finally {
       setLoading(false);
     }
@@ -79,7 +93,7 @@ export function SubscriptionPanel({
             key={freq.value}
             className={`flex items-center justify-between rounded-lg border px-3 py-2.5 cursor-pointer transition-colors ${
               frequency === freq.value
-                ? "border-forest bg-white"
+                ? "border-forest bg-sage/15"
                 : "border-latte/20 bg-card hover:bg-latte/10"
             }`}
           >
@@ -106,11 +120,22 @@ export function SubscriptionPanel({
         ))}
       </div>
 
-      <button
-        onClick={handleSubscribe}
-        disabled={loading}
-        className="btn-primary w-full mt-4 py-3 flex items-center justify-center gap-2"
-      >
+      <div className="mt-4 space-y-3">
+        <input
+          type="email"
+          name="subscription-email"
+          autoComplete="email"
+          value={subscriberEmail}
+          onChange={(e) => setSubscriberEmail(e.target.value)}
+          placeholder="Your email for recurring deliveries"
+          aria-label={`Email for ${productName} subscription`}
+          className="input-field w-full text-sm"
+        />
+        <button
+          onClick={handleSubscribe}
+          disabled={loading}
+          className="btn-primary w-full py-3 flex items-center justify-center gap-2"
+        >
         {loading ? (
           <>
             <Loader2 className="h-4 w-4 animate-spin" />
@@ -123,6 +148,7 @@ export function SubscriptionPanel({
           </>
         )}
       </button>
+      </div>
       <p className="mt-2 text-[10px] text-mocha text-center">
         You&apos;ll be redirected to Stripe to set up recurring billing. Cancel anytime.
       </p>
